@@ -13,7 +13,10 @@ import { RatingsService } from '../ratings/ratings.service';
 import { EventsService } from '../events/events.service';
 import { Group } from '../groups/schemas/group.schema';
 import { GroupMember } from '../groups/schemas/group-member.schema';
-import { sportTypesDouble, ratingsDouble } from '../events/events.test-providers';
+import {
+  sportTypesDouble,
+  ratingsDouble,
+} from '../events/events.test-providers';
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -164,6 +167,29 @@ describe('UsersService', () => {
   });
 
   describe('getPublicProfile', () => {
+    it("404s a 'members' profile for an anonymous caller only", async () => {
+      userModel.findById = jest.fn().mockReturnValue({
+        select: () => ({
+          lean: () =>
+            Promise.resolve({
+              _id: 'u5',
+              name: 'Eve',
+              privacy: {
+                profileVisibility: 'members',
+                showStats: false,
+                showMatchHistory: false,
+              },
+            }),
+        }),
+      });
+      await expect(service.getPublicProfile('u5')).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      await expect(service.getPublicProfile('u5', 'u1')).resolves.toMatchObject(
+        { name: 'Eve' },
+      );
+    });
+
     it('hides email/phone and rejects private visibility', async () => {
       userModel.findById = jest.fn().mockReturnValue({
         select: () => ({
@@ -363,6 +389,24 @@ describe('UsersService', () => {
         NotFoundException,
       );
       await expect(service.getSummary(other, other)).resolves.toMatchObject({
+        eventCount: 7,
+      });
+    });
+
+    it('anonymous callers see public profiles only', async () => {
+      userFound({ _id: other, privacy: { profileVisibility: 'public' } });
+      await expect(service.getSummary(other)).resolves.toMatchObject({
+        eventCount: 7,
+      });
+      userFound({ _id: other });
+      await expect(service.getSummary(other)).resolves.toMatchObject({
+        eventCount: 7,
+      });
+      userFound({ _id: other, privacy: { profileVisibility: 'members' } });
+      await expect(service.getSummary(other)).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(service.getSummary(other, uid)).resolves.toMatchObject({
         eventCount: 7,
       });
     });

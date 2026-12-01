@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { UsersController } from './users.controller';
+import { PublicUsersController } from './public-users.controller';
 import { UsersService } from './users.service';
 import { User, UserSchema } from './schemas/user.schema';
 import {
@@ -54,7 +55,8 @@ import {
     // this closes no cycle.
     EventsModule,
   ],
-  controllers: [UsersController],
+  // PublicUsersController LAST so the guarded static routes match first.
+  controllers: [UsersController, PublicUsersController],
   providers: [UsersService],
   exports: [UsersService, MongooseModule],
 })

@@ -32,16 +32,6 @@ describe('UsersController', () => {
       expect(svc.getQr).toHaveBeenCalledWith('u1');
     });
 
-    it('GET :id/profile delegates', async () => {
-      await controller.getPublicProfile('u2');
-      expect(svc.getPublicProfile).toHaveBeenCalledWith('u2');
-    });
-
-    it('GET :id/summary passes the target id and the caller', async () => {
-      await controller.getSummary({ _id: 'u1' } as any, 'u2');
-      expect(svc.getSummary).toHaveBeenCalledWith('u2', 'u1');
-    });
-
     it('DELETE /users/me deletes the CALLER, never a passed id', async () => {
       await controller.deleteMe({ _id: 'u1' } as any);
       expect(svc.deleteAccount).toHaveBeenCalledWith('u1');
@@ -90,6 +80,17 @@ describe('UsersController', () => {
   });
 
   describe('route ordering', () => {
+    it('registers PublicUsersController after UsersController', () => {
+      // Its ':id/...' routes must not shadow guarded static routes.
+      const mod: string = require('fs').readFileSync(
+        __dirname + '/users.module.ts',
+        'utf8',
+      );
+      expect(mod).toMatch(
+        /controllers:\s*\[UsersController,\s*PublicUsersController\]/,
+      );
+    });
+
     /**
      * Line numbers of real @Get decorators, ignoring doc comments.
      *
@@ -120,7 +121,6 @@ describe('UsersController', () => {
       const wildcards = routes.filter((r) => r.path.startsWith(':'));
 
       expect(search).toBeDefined();
-      expect(wildcards.length).toBeGreaterThan(0);
       for (const w of wildcards) {
         expect(search!.line).toBeLessThan(w.line);
       }

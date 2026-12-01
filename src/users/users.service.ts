@@ -73,7 +73,6 @@ function escapeRegex(input: string): string {
  * through to Mongoose's .limit(). Hence the explicit isFinite check.
  */
 
-
 @Injectable()
 export class UsersService {
   private readonly logger = new Logger(UsersService.name);
@@ -387,7 +386,7 @@ export class UsersService {
     return toPage(users, size, (row: any) => ({ i: String(row._id) }));
   }
 
-  async getPublicProfile(targetUserId: string) {
+  async getPublicProfile(targetUserId: string, callerId?: string) {
     // Defense-in-depth: fetch ONLY the public fields (+ privacy for the gate)
     // from the DB, so email/phone/cognitoSub never reach memory on this
     // public endpoint even if the allowlist copy below is later changed.
@@ -407,6 +406,10 @@ export class UsersService {
     };
     // 'private' hides the profile; 'members' treated as public for now (TODO: scope to shared groups)
     if (privacy.profileVisibility === 'private') {
+      throw new NotFoundException('Profile is private');
+    }
+    // Anonymous callers (no/invalid token) only see fully public profiles.
+    if (!callerId && (privacy.profileVisibility ?? 'public') !== 'public') {
       throw new NotFoundException('Profile is private');
     }
     const base: Record<string, unknown> = {};
@@ -431,7 +434,7 @@ export class UsersService {
    * Gated like the public profile: a missing, soft-deleted or private account
    * is a 404 — except for the caller themselves, who can always see their own.
    */
-  async getSummary(targetUserId: string, callerId: string) {
+  async getSummary(targetUserId: string, callerId?: string) {
     if (!Types.ObjectId.isValid(targetUserId)) {
       throw new NotFoundException('User not found');
     }
@@ -443,8 +446,13 @@ export class UsersService {
     if (!user || (user as any).deletedAt) {
       throw new NotFoundException('User not found');
     }
-    const isSelf = targetUserId === callerId;
-    if (!isSelf && (user as any).privacy?.profileVisibility === 'private') {
+    const isSelf = !!callerId && targetUserId === callerId;
+    const visibility = (user as any).privacy?.profileVisibility ?? 'public';
+    if (!isSelf && visibility === 'private') {
+      throw new NotFoundException('Profile is private');
+    }
+    // Anonymous callers (no/invalid token) only see fully public profiles.
+    if (!callerId && visibility !== 'public') {
       throw new NotFoundException('Profile is private');
     }
 
@@ -516,9 +524,7 @@ export class UsersService {
       .find({ userId: uid, status: 'joined' })
       .select('eventId')
       .lean();
-    const joinedEventIds = joinedRows
-      .map((row) => row.eventId)
-      .filter(Boolean);
+    const joinedEventIds = joinedRows.map((row) => row.eventId).filter(Boolean);
     if (joinedEventIds.length > 0) {
       const openEvents = await this.eventModel
         .find({ _id: { $in: joinedEventIds }, status: 'join' })
