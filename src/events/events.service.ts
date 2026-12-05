@@ -87,6 +87,7 @@ import {
   Team,
   TeamDocument,
   DEFAULT_TEAM_MEMBER_ROLE,
+  teamLeadRoleFor,
 } from './schemas/team.schema';
 import { SubmitPaymentDto } from './dto/submit-payment.dto';
 import { ReviewPaymentDto } from './dto/review-payment.dto';
@@ -5042,6 +5043,16 @@ export class EventsService {
       );
     }
 
+    // The sport decides which special role exists: football names a captain,
+    // badminton/tennis/other court sports name a referee.
+    const leadRole = teamLeadRoleFor(event.sportType);
+    if (dto.role !== DEFAULT_TEAM_MEMBER_ROLE && dto.role !== leadRole) {
+      throw new BadRequestException(
+        `'${dto.role}' is not a team role for ${event.sportType ?? 'this sport'} ` +
+          `— use '${leadRole}'`,
+      );
+    }
+
     if (!Types.ObjectId.isValid(teamId)) {
       throw new BadRequestException('Invalid team id');
     }
@@ -5064,23 +5075,23 @@ export class EventsService {
       );
     }
 
-    // One captain per team: naming a new captain hands the armband over —
-    // the previous captain is demoted to the default `player` (stored as
+    // One captain (or referee) per team: naming a new one hands the role over
+    // — the previous holder is demoted to the default `player` (stored as
     // absence) in the same save, so there is never a moment with two.
-    let replacedCaptainId: string | null = null;
-    if (dto.role === 'captain') {
+    let replacedUserId: string | null = null;
+    if (dto.role !== DEFAULT_TEAM_MEMBER_ROLE) {
       const previous = team.playerRoles.find(
         (entry) =>
-          entry.role === 'captain' && entry.userId.toString() !== targetUserId,
+          entry.role === dto.role && entry.userId.toString() !== targetUserId,
       );
-      if (previous) replacedCaptainId = previous.userId.toString();
+      if (previous) replacedUserId = previous.userId.toString();
     }
 
-    // Drop the target's existing entry (and the replaced captain's), then
+    // Drop the target's existing entry (and the replaced holder's), then
     // re-add only if the role is non-default.
     team.playerRoles = team.playerRoles.filter((entry) => {
       const id = entry.userId.toString();
-      return id !== targetUserId && id !== replacedCaptainId;
+      return id !== targetUserId && id !== replacedUserId;
     });
     if (dto.role !== DEFAULT_TEAM_MEMBER_ROLE) {
       team.playerRoles.push({
@@ -5095,9 +5106,11 @@ export class EventsService {
       teamId: String(team._id),
       userId: targetUserId,
       role: dto.role,
-      // Set when this call demoted a previous captain, so the client can
-      // update both players without refetching the team.
-      replacedCaptainId,
+      // Set when this call demoted a previous holder of the same role, so the
+      // client can update both players without refetching the team.
+      replacedUserId,
+      // Kept for existing football clients: the same id, only for captains.
+      replacedCaptainId: dto.role === 'captain' ? replacedUserId : null,
     };
   }
 

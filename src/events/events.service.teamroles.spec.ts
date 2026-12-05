@@ -144,6 +144,55 @@ describe('EventsService — team member roles', () => {
     expect(res.replacedCaptainId).toBeNull();
   });
 
+  describe('role depends on the sport', () => {
+    it('football uses captain and refuses referee', async () => {
+      eventModel.findById.mockResolvedValue(eventDoc({ sportType: 'football' }));
+      await expect(setRole('captain')).resolves.toMatchObject({
+        role: 'captain',
+      });
+      await expect(setRole('referee')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+    });
+
+    it.each(['badminton', 'tennis'])(
+      '%s uses referee and refuses captain',
+      async (sportType) => {
+        eventModel.findById.mockResolvedValue(eventDoc({ sportType }));
+        const team = teamDoc();
+        teamModel.findOne.mockResolvedValue(team);
+
+        await expect(setRole('captain')).rejects.toBeInstanceOf(
+          BadRequestException,
+        );
+        await setRole('referee');
+
+        expect(team.playerRoles).toEqual([
+          expect.objectContaining({ role: 'referee' }),
+        ]);
+      },
+    );
+
+    it('keeps one referee per team, replacing the old one', async () => {
+      eventModel.findById.mockResolvedValue(
+        eventDoc({ sportType: 'badminton' }),
+      );
+      const other = new Types.ObjectId(OUTSIDER);
+      const team = teamDoc({
+        players: [new Types.ObjectId(PLAYER), other],
+        playerRoles: [{ userId: other, role: 'referee' }],
+      });
+      teamModel.findOne.mockResolvedValue(team);
+
+      const res = await setRole('referee');
+
+      expect(team.playerRoles).toHaveLength(1);
+      expect(team.playerRoles[0].userId.toString()).toBe(PLAYER);
+      expect(res.replacedUserId).toBe(OUTSIDER);
+      expect(res.replacedCaptainId).toBeNull();
+    });
+  });
+
   it('removes a role via removeTeamMemberRole', async () => {
     const team = teamDoc({
       playerRoles: [{ userId: new Types.ObjectId(PLAYER), role: 'captain' }],

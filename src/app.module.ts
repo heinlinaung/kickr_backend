@@ -30,6 +30,8 @@ import { CountriesModule } from './countries/countries.module';
 import { ConfigurationModule } from './configuration/configuration.module';
 import { FriendsModule } from './friends/friends.module';
 import { HealthModule } from './health/health.module';
+import { RacketModule } from './racket/racket.module';
+import { BasketballModule } from './basketball/basketball.module';
 
 @Module({
   imports: [
@@ -89,6 +91,10 @@ import { HealthModule } from './health/health.module';
     ConfigurationModule,
     FriendsModule,
     HealthModule,
+    // Court sports (badminton, padel, tennis…): /events/:id/racket/*
+    RacketModule,
+    // Basketball pickup games: /events/:id/basketball/*
+    BasketballModule,
   ],
   providers: [
     // Removed with ThrottlerModule above. It CANNOT be left registered on its
