@@ -372,6 +372,111 @@ export class Event {
   /** Denormalised counter for the EventLike collection. */
   @Prop({ default: 0 })
   likeCount: number;
+
+  /**
+   * Court-sport match setup (badminton, padel, tennis…), written ONLY by the
+   * racket endpoints under `/events/:id/racket` (see `src/racket/`).
+   *
+   * No default on purpose: football and every event that never used those
+   * endpoints simply have no such field, so nothing about them changes.
+   * Absent / null = "not a racket event", and every existing code path
+   * ignores it.
+   */
+  @Prop({
+    type: {
+      format: { type: String, required: true },
+      playersPerSide: { type: Number, required: true },
+      courtCount: { type: Number, required: true },
+      rotationMode: { type: String, required: true },
+      raceTo: { type: Number, required: true },
+      bestOf: { type: Number, required: true },
+      matchMinutes: { type: Number, required: true },
+      /** Winner-stays: pairs waiting, in order. King: pairs off court. */
+      queue: { type: [String], default: [] },
+      /** Highest round created so far (open-ended modes). */
+      currentRound: { type: Number, default: 0 },
+      /** Bumped on every progression write — guards concurrent scoring. */
+      stateVersion: { type: Number, default: 0 },
+      /** On: each court may have a referee who scores that court's matches. */
+      useReferees: { type: Boolean, default: false },
+      /** One referee per court; a court absent here has none. */
+      courtReferees: {
+        type: [
+          {
+            court: { type: Number, required: true },
+            userId: { type: Types.ObjectId, ref: 'User', required: true },
+            _id: false,
+          },
+        ],
+        default: [],
+      },
+      updatedBy: { type: Types.ObjectId, ref: 'User', default: null },
+      _id: false,
+    },
+    default: undefined,
+  })
+  racketSetup?: {
+    format: string;
+    playersPerSide: number;
+    courtCount: number;
+    rotationMode: string;
+    raceTo: number;
+    bestOf: number;
+    matchMinutes: number;
+    queue: string[];
+    currentRound: number;
+    stateVersion: number;
+    useReferees: boolean;
+    courtReferees: { court: number; userId: Types.ObjectId }[];
+    updatedBy: Types.ObjectId | null;
+  } | null;
+
+  /**
+   * Basketball pickup setup + rotation state, written ONLY by the endpoints
+   * under `/events/:id/basketball` (see `src/basketball/`). No default: every
+   * other event simply has no such field.
+   */
+  @Prop({
+    type: {
+      format: { type: String, required: true },
+      playersPerSide: { type: Number, required: true },
+      endMode: { type: String, required: true },
+      target: { type: Number, default: null },
+      winBy: { type: Number, default: 1 },
+      periods: { type: Number, required: true },
+      periodMinutes: { type: Number, default: null },
+      nextGame: { type: String, required: true },
+      maxWins: { type: Number, default: null },
+      gameMinutes: { type: Number, required: true },
+      /** Teams waiting to play, in order. */
+      queue: { type: [String], default: [] },
+      /** Team on a winning run, and how many in a row (winner stays). */
+      streakTeam: { type: String, default: null },
+      streakWins: { type: Number, default: 0 },
+      /** Bumped on every rotation write — guards concurrent "End game". */
+      stateVersion: { type: Number, default: 0 },
+      updatedBy: { type: Types.ObjectId, ref: 'User', default: null },
+      _id: false,
+    },
+    default: undefined,
+  })
+  basketballSetup?: {
+    format: string;
+    playersPerSide: number;
+    endMode: string;
+    target: number | null;
+    winBy: number;
+    periods: number;
+    periodMinutes: number | null;
+    nextGame: string;
+    maxWins: number | null;
+    gameMinutes: number;
+    queue: string[];
+    streakTeam: string | null;
+    streakWins: number;
+    stateVersion: number;
+    updatedBy: Types.ObjectId | null;
+  } | null;
 }
 
 export const EventSchema = SchemaFactory.createForClass(Event);

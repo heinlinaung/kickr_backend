@@ -1,6 +1,7 @@
 // src/events/schemas/team.schema.ts
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
+import { rulesFor } from '../../racket/racket.rules';
 
 export type TeamDocument = HydratedDocument<Team>;
 
@@ -10,9 +11,23 @@ export type TeamDocument = HydratedDocument<Team>;
  * `player` is the default and is never stored — absence from `playerRoles`
  * means `player`, so the common case costs nothing and cannot drift.
  */
-export const TEAM_MEMBER_ROLES = ['player', 'captain'] as const;
+export const TEAM_MEMBER_ROLES = ['player', 'captain', 'referee'] as const;
 export type TeamMemberRole = (typeof TEAM_MEMBER_ROLES)[number];
 export const DEFAULT_TEAM_MEMBER_ROLE: TeamMemberRole = 'player';
+
+/**
+ * The one non-default role a team may hand out, decided by the event's sport.
+ *
+ * Football (and every sport without racket rules) names a `captain`; court
+ * sports scored by points — badminton, tennis, padel, … (see
+ * `RACKET_SPORT_RULES`) — name a `referee` instead. Either way there is at
+ * most ONE holder per team.
+ */
+export function teamLeadRoleFor(
+  sportType: string | null | undefined,
+): Exclude<TeamMemberRole, 'player'> {
+  return rulesFor(sportType) ? 'referee' : 'captain';
+}
 
 /**
  * One team within an event.

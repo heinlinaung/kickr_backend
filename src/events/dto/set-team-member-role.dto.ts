@@ -9,8 +9,11 @@ export class SetTeamMemberRoleDto {
     enum: TEAM_MEMBER_ROLES,
     example: 'captain',
     description:
-      'The role this player holds in this team. Setting `player` clears an ' +
-      'existing captaincy — it is the default, so it is stored as absence.',
+      'The role this player holds in this team. Which special role is ' +
+      "allowed depends on the event's sport: `captain` for football (and " +
+      'every non-court sport), `referee` for badminton, tennis and other ' +
+      'court sports. Setting `player` clears it — it is the default, so it ' +
+      'is stored as absence.',
   })
   @IsEnum(TEAM_MEMBER_ROLES)
   role: TeamMemberRole;

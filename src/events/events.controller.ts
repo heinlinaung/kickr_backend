@@ -900,21 +900,26 @@ export class EventsController {
   @ApiOperation({
     summary: "Set a player's role within a team (owner/admin/captain)",
     description:
-      'Roles are `player` (default) and `captain`. The player must already ' +
+      'Roles are `player` (default) plus ONE sport-specific role: `captain` ' +
+      'for football (and every non-court sport), `referee` for badminton, ' +
+      'tennis and other court sports — the other one is rejected with 400. ' +
+      'The player must already ' +
       'be assigned to the team — assign them with ' +
       'PATCH /events/:id/teams/:teamId first. Setting `player` clears an ' +
       'existing captaincy; the default is stored as absence, so it is not ' +
       'echoed back on team reads. A group `captain` may call this, unlike ' +
       'most team routes, since naming a captain is squad management. Roles ' +
       'are dropped automatically if the player is later removed from the team. ' +
-      'A team has at most ONE captain: naming a new captain automatically ' +
-      'demotes the current one to `player` in the same call; their id is ' +
-      'returned as `replacedCaptainId` (null when nobody was replaced).',
+      'A team has at most ONE captain/referee: naming a new one automatically ' +
+      'demotes the current holder to `player` in the same call; their id is ' +
+      'returned as `replacedUserId` (null when nobody was replaced). ' +
+      '`replacedCaptainId` carries the same id for captains only.',
   })
   @ApiResponse({
     status: 400,
     description:
-      'Malformed ids, the player is not in this team, or the event is done',
+      'Malformed ids, the player is not in this team, the role does not fit ' +
+      "the event's sport, or the event is done",
   })
   @ApiResponse({ status: 403, description: 'Caller may not manage team roles' })
   @ApiResponse({ status: 404, description: 'Team not found for this event' })
@@ -938,7 +943,7 @@ export class EventsController {
   @ApiOperation({
     summary: "Remove a player's team role (owner/admin/captain)",
     description:
-      'Clears any special role (e.g. `captain`) so the player is back to the ' +
+      'Clears any special role (`captain` or `referee`) so the player is back to the ' +
       'default `player`. Same permissions and checks as the PATCH. Idempotent: ' +
       'removing from a player with no role succeeds. Leaves the team with no ' +
       'captain; to swap captains, just PATCH the new one instead.',
