@@ -42,7 +42,7 @@ function toStatus(value?: string): InvitationListStatus | undefined {
 }
 
 /** The organizer inviting groups (clubs) to a tournament, and their answers. */
-@ApiTags('Tournament invitations')
+@ApiTags('Tournaments')
 @ApiBearerAuth()
 @Controller()
 @UseGuards(JwtAuthGuard)

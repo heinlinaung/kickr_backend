@@ -4,11 +4,13 @@ import { HydratedDocument, Types, SchemaTypes } from 'mongoose';
 import {
   TOURNAMENT_FORMATS,
   TOURNAMENT_STATUSES,
+  VENUE_TYPES,
 } from '../tournament.constants';
 import type {
   TournamentFormat,
   TournamentSettings,
   TournamentStatus,
+  VenueType,
 } from '../tournament.constants';
 
 export type TournamentDocument = HydratedDocument<Tournament>;
@@ -52,6 +54,18 @@ export class Tournament {
 
   @Prop({ required: true })
   maxTeams: number;
+
+  /** The group's sport when the tournament was created. */
+  @Prop({ type: String, default: null })
+  sportType?: string | null;
+
+  /**
+   * What `settings.venues` are: FIELD for football / futsal, COURT for
+   * everything else (tennis, badminton, padel…). Absent on older tournaments:
+   * treat as FIELD.
+   */
+  @Prop({ type: String, enum: VENUE_TYPES, default: 'FIELD' })
+  venueType?: VenueType;
 
   @Prop({ default: 0 })
   currentTeams: number;
@@ -98,7 +112,7 @@ export class Tournament {
   totalDays?: number;
 
   /**
-   * `startDate` (or creation time) + `totalDays`. Once past, the tournament
+   * Set on create, or `startDate` (or creation time) + `totalDays`. Once past, the tournament
    * drops out of the active listing and shows in history instead.
    * Absent on tournaments created before `totalDays` existed.
    */

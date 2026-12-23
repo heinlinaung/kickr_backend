@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsString,
+  IsMongoId,
   IsOptional,
   IsEnum,
   IsNumber,
@@ -11,6 +12,8 @@ import {
   Max,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IntersectionType } from '@nestjs/swagger';
+import { FormatSettingsDto } from './set-format.dto';
 import {
   TOURNAMENT_FORMATS,
   MIN_TOTAL_DAYS,
@@ -19,23 +22,27 @@ import {
   MAX_REGISTER_CLOSE_DAYS,
 } from '../tournament.constants';
 
-export class CreateTournamentDto {
+class CreateTournamentFields {
   @ApiProperty({ example: 'Summer Cup 2026', minLength: 2 })
   @IsString()
   @MinLength(2)
   title: string;
 
-  @ApiProperty({ example: '665f1a2b3c4d5e6f7a8b9c0d', required: false })
-  @IsOptional()
-  @IsString()
-  groupId?: string;
+  @ApiProperty({
+    example: '665f1a2b3c4d5e6f7a8b9c0d',
+    description:
+      'The group running the tournament. Its tournament permission must be approved by a superadmin.',
+  })
+  @IsMongoId()
+  groupId: string;
 
   @ApiProperty({
     enum: TOURNAMENT_FORMATS,
     required: false,
     default: 'KNOCKOUT',
     description:
-      'Settings start at their defaults; change them with PUT /tournaments/{id}/format',
+      'Settings not sent here start at their defaults; change them later with ' +
+      'PUT /tournaments/{id}/format',
   })
   @IsOptional()
   @IsEnum(TOURNAMENT_FORMATS)
@@ -62,6 +69,18 @@ export class CreateTournamentDto {
   startDate?: string;
 
   @ApiProperty({
+    example: '2026-07-22T18:00:00.000Z',
+    required: false,
+    description:
+      'When the tournament ends. Must be after `startDate` (or after now when no `startDate`). ' +
+      'After it the tournament leaves the active listing and appears in history. ' +
+      'Send either `endDate` or `totalDays`, not both.',
+  })
+  @IsOptional()
+  @IsDateString()
+  endDate?: string;
+
+  @ApiProperty({
     example: 7,
     required: false,
     minimum: MIN_TOTAL_DAYS,
@@ -69,7 +88,8 @@ export class CreateTournamentDto {
     description:
       'How many days the tournament runs, counted from `startDate` (or from creation when no ' +
       '`startDate`). Sets `endDate`; after it the tournament leaves the active listing and ' +
-      'appears in history. Omit for a tournament that never expires by date.',
+      'appears in history. Send either `totalDays` or `endDate`, not both; omit both for a ' +
+      'tournament that never expires by date.',
   })
   @IsOptional()
   @Type(() => Number)
@@ -96,3 +116,13 @@ export class CreateTournamentDto {
   @Max(MAX_REGISTER_CLOSE_DAYS)
   registerCloseDuration?: number;
 }
+
+/**
+ * Create, optionally with the format settings PUT /tournaments/{id}/format
+ * takes (`league`, `qualification`, `knockout`, `venues`), checked against
+ * `maxTeams`.
+ */
+export class CreateTournamentDto extends IntersectionType(
+  CreateTournamentFields,
+  FormatSettingsDto,
+) {}

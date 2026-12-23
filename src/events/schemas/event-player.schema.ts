@@ -101,12 +101,33 @@ export class EventPlayer {
    * INVITATION the player must answer, so the row starts `invited` and
    * becomes `joined` on accept or `cancelled` on reject. An invited row is
    * not on the roster — it counts toward nothing and plays in nothing.
+   *
+   * `waitlisted` (2026-12-11): a registered user who tried to join a FULL
+   * event. Like `invited`, a waitlisted row is not on the roster and does not
+   * count toward `joinedCount`. When a spot frees up the oldest waitlisted row
+   * (by `waitlistedAt`) is promoted to `joined` automatically and notified.
    */
-  @Prop({ default: 'joined', enum: ['joined', 'cancelled', 'invited'] })
+  @Prop({
+    default: 'joined',
+    enum: ['joined', 'cancelled', 'invited', 'waitlisted'],
+  })
   status: string;
 
-  @Prop()
-  checkInTime: Date;
+  /** When the row joined the waitlist — the queue order. FIFO. */
+  @Prop({ type: Date, default: null })
+  waitlistedAt: Date | null;
+
+  /**
+   * When the player was marked arrived — only meaningful on an event with
+   * `checkInEnabled`, where it decides whether they are charged. Null until
+   * checked in; cleared again if the organizer unticks them.
+   */
+  @Prop({ type: Date, default: null })
+  checkInTime: Date | null;
+
+  /** Who recorded the check-in: the player themselves (QR) or an organizer. */
+  @Prop({ type: Types.ObjectId, ref: 'User', default: null })
+  checkedInBy: Types.ObjectId | null;
 
   /**
    * Which SIDE of a challenge event this player plays for — set when a
@@ -138,3 +159,6 @@ EventPlayerSchema.index(
 
 /** Counting and cascading a sponsor's guests are both per-event lookups. */
 EventPlayerSchema.index({ eventId: 1, addedByUserId: 1 });
+
+/** Popping the head of an event's waitlist (oldest `waitlistedAt` first). */
+EventPlayerSchema.index({ eventId: 1, status: 1, waitlistedAt: 1 });

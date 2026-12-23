@@ -19,6 +19,18 @@ export class MatchCards {
   red: number;
 }
 
+/** One set (game): points in badminton, games in tennis and padel. */
+export class MatchSet {
+  home: number;
+  away: number;
+}
+
+const SetSchema = {
+  _id: false,
+  home: { type: Number, required: true },
+  away: { type: Number, required: true },
+};
+
 const CardsSchema = {
   _id: false,
   yellow: { type: Number, default: 0 },
@@ -48,6 +60,28 @@ export class TournamentMatch {
   /** League only: round-robin round. */
   @Prop({ type: Number, default: null })
   matchday: number | null;
+
+  /** League only: which day (1-based) of `league.playDays` the match is played on. */
+  @Prop({ type: Number, default: null })
+  playDay: number | null;
+
+  /**
+   * Which of the tournament's fields / courts (1-based) the match is played
+   * on, and its label ("Field 2", "Court 1"). Null on byes and on matches
+   * scheduled before venues existed.
+   */
+  @Prop({ type: Number, default: null })
+  venue: number | null;
+
+  @Prop({ type: String, default: null })
+  venueName: string | null;
+
+  /**
+   * Matches played side by side share a time slot (1-based). League: within
+   * the play day. Knockout: within the round (and leg).
+   */
+  @Prop({ type: Number, default: null })
+  timeSlot: number | null;
 
   /** Knockout only. */
   @Prop({ type: Types.ObjectId, ref: 'KnockoutRound', default: null })
@@ -89,6 +123,14 @@ export class TournamentMatch {
 
   @Prop({ type: Number, default: null })
   awayGoals: number | null;
+
+  /**
+   * Tennis, badminton, padel: the score of each set in play order, e.g.
+   * 21–19, 18–21, 21–15. `homeGoals` / `awayGoals` hold the sets won. Null for
+   * other sports, forfeits and results saved without set scores.
+   */
+  @Prop({ type: [SetSchema], default: null })
+  sets: MatchSet[] | null;
 
   @Prop({ type: Number, default: null })
   penHome: number | null;

@@ -18,6 +18,7 @@ import {
 import { Group, GroupDocument } from '../groups/schemas/group.schema';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TournamentsService } from './tournaments.service';
+import { TournamentAccessService } from './tournament-access.service';
 import {
   APPROVED_REGISTRATION,
   PRE_START_STATUSES,
@@ -68,6 +69,7 @@ export class TournamentInvitationsService {
     private memberModel: Model<GroupMemberDocument>,
     private readonly tournamentsService: TournamentsService,
     private readonly notifications: NotificationsService,
+    private readonly access: TournamentAccessService,
   ) {}
 
   /**
@@ -388,12 +390,7 @@ export class TournamentInvitationsService {
       : null;
     if (!t)
       throw tournamentError('TOURNAMENT_NOT_FOUND', 'Tournament not found');
-    if (t.createdBy.toString() !== userId) {
-      throw tournamentError(
-        'NOT_ORGANIZER',
-        'Only the tournament organizer can do this',
-      );
-    }
+    await this.access.assertCanManage(t, userId);
     return t;
   }
 

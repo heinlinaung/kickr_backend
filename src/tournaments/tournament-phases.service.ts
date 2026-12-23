@@ -1,7 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { isValidObjectId, Model, Types } from 'mongoose';
 import { Tournament, TournamentDocument } from './schemas/tournament.schema';
+import { TournamentAccessService } from './tournament-access.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   TournamentTeam,
   TournamentTeamDocument,
@@ -32,7 +34,12 @@ import {
 } from './schemas/qualification-result.schema';
 import {
   APPROVED_REGISTRATION,
+  DAY_MS,
+  DEFAULT_BEST_OF,
   FORFEIT_SCORE,
+  isSetSport,
+  setRulesFor,
+  setsToWin,
   MatchSide,
   PhaseType,
   PRE_START_STATUSES,
@@ -40,7 +47,10 @@ import {
   TournamentFormat,
   TournamentSettings,
   TournamentStatus,
+  VenueType,
+  venueName,
 } from './tournament.constants';
+import { invalidGameReason } from '../racket/racket.rules';
 import {
   BracketSeed,
   cardPoints,
@@ -49,8 +59,9 @@ import {
   formatPreview,
   GroupTable,
   groupName,
+  assignVenues,
   normalizeSettings,
-  orderForRest,
+  playDaysOutsideTournament,
   qualify,
   QualificationOutput,
   randomDraw,
@@ -58,6 +69,7 @@ import {
   Rng,
   roundName,
   roundRobin,
+  scheduleByDay,
   seedBracket,
   seededDraw,
   shuffle,
@@ -106,11 +118,14 @@ type GroupState = GroupTable & { ties: string[][]; rows: StandingRow[] };
  * results, standings, qualification and the knockout bracket. The rules live
  * in tournament-engine.ts; this service loads, checks and persists.
  *
- * Every write needs the organizer (Tournament.createdBy). Reads are open to
- * anyone who can see the tournament, like GET /tournaments/:id.
+ * Every write needs an organizer: an owner/admin of the tournament's group,
+ * while the group's tournament permission is on (TournamentAccessService).
+ * Reads are open to anyone who can see the tournament, like GET /tournaments/:id.
  */
 @Injectable()
 export class TournamentPhasesService {
+  private readonly logger = new Logger(TournamentPhasesService.name);
+
   /** Randomness for draws; replaced in tests. */
   rng: Rng = Math.random;
 
@@ -131,6 +146,8 @@ export class TournamentPhasesService {
     private matchModel: Model<TournamentMatchDocument>,
     @InjectModel(QualificationResult.name)
     private qualificationModel: Model<QualificationResultDocument>,
+    private access: TournamentAccessService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -139,9 +156,17 @@ export class TournamentPhasesService {
 
   async setFormat(tournamentId: string, userId: string, dto: SetFormatDto) {
     const t = await this.loadOwned(tournamentId, userId);
-    const settings = normalizeSettings(dto.format, dto);
+    // Groups from `teamsPerGroup` are sized for the planned field (maxTeams).
+    const settings = normalizeSettings(
+      dto.format,
+      dto,
+      t.maxTeams,
+      t.sportType,
+    );
     const teamCount = await this.previewTeamCount(t);
-    const invalid = validateSettings(dto.format, settings, teamCount);
+    const invalid =
+      validateSettings(dto.format, settings, teamCount) ??
+      playDaysOutsideTournament(t, settings.league?.playDays);
     if (invalid) throw tournamentError('INVALID_FORMAT_SETTINGS', invalid);
 
     const same = (a: unknown, b: unknown) =>
@@ -192,6 +217,7 @@ export class TournamentPhasesService {
     return {
       format: t.format,
       ...settings,
+      venueType: venueTypeOf(t),
       status: t.status,
       drawReset,
       preview: formatPreview(t.format, settings, teamCount),
@@ -338,7 +364,7 @@ export class TournamentPhasesService {
       for (const m of matches.filter((x) => x.status === 'SCHEDULED')) {
         const side: MatchSide =
           String(m.homeTeamId) === String(teamId) ? 'HOME' : 'AWAY';
-        Object.assign(m, this.forfeitFields(side), {
+        Object.assign(m, this.forfeitFields(t, side), {
           status: 'COMPLETED',
           resultAt: new Date(),
         });
@@ -522,12 +548,25 @@ export class TournamentPhasesService {
       );
     }
     await this.matchModel.deleteMany({ phaseId: phase._id });
-    const docs = orderForRest(fixtures).map((f, i) => ({
+    const playDays = t.settings.league.playDays ?? 1;
+    const type = venueTypeOf(t);
+    const scheduled = assignVenues(
+      scheduleByDay(fixtures, playDays),
+      t.settings.venues ?? 1,
+    );
+    const docs = scheduled.map((f, i) => ({
       tournamentId: t._id,
       phaseId: phase._id,
       stage: 'LEAGUE',
       groupId: f.groupId,
       matchday: f.matchday,
+      playDay: f.playDay,
+      timeSlot: f.timeSlot,
+      venue: f.venue,
+      venueName: venueName(type, f.venue),
+      kickoffAt: t.startDate
+        ? new Date(new Date(t.startDate).getTime() + (f.playDay - 1) * DAY_MS)
+        : null,
       sequence: i + 1,
       homeTeamId: oid(f.home),
       awayTeamId: oid(f.away),
@@ -761,15 +800,62 @@ export class TournamentPhasesService {
         'A forfeit has no penalties',
       );
     }
-    if (!dto.forfeit && (dto.homeGoals == null || dto.awayGoals == null)) {
+    const bestOf = bestOfOf(t);
+    let { homeGoals, awayGoals } = dto;
+    if (dto.sets) {
+      if (dto.forfeit)
+        throw tournamentError('INVALID_REQUEST', 'A forfeit has no set scores');
+      if (bestOf === null)
+        throw tournamentError(
+          'INVALID_REQUEST',
+          'sets is only for tennis, badminton and padel',
+        );
+      const invalid = setsError(dto.sets, t.sportType, bestOf);
+      if (invalid) throw tournamentError('INVALID_REQUEST', invalid);
+      const won = setsWon(dto.sets);
+      if (
+        (homeGoals ?? won.home) !== won.home ||
+        (awayGoals ?? won.away) !== won.away
+      ) {
+        throw tournamentError(
+          'INVALID_REQUEST',
+          `homeGoals / awayGoals don't match the sets, which give ${won.home}–${won.away}`,
+        );
+      }
+      homeGoals = won.home;
+      awayGoals = won.away;
+    }
+    if (!dto.forfeit && (homeGoals == null || awayGoals == null)) {
       throw tournamentError(
         'INVALID_REQUEST',
-        'homeGoals and awayGoals are required',
+        bestOf === null
+          ? 'homeGoals and awayGoals are required'
+          : 'sets, or homeGoals and awayGoals, are required',
       );
     }
+    if (bestOf !== null && !dto.forfeit) {
+      // Tennis, badminton, padel: the score is sets won, and someone wins.
+      if (dto.penalties)
+        throw tournamentError(
+          'PENALTIES_NOT_ALLOWED',
+          'Set sports have no penalties',
+        );
+      const invalid = setScoreError(homeGoals!, awayGoals!, bestOf);
+      if (invalid) throw tournamentError('INVALID_REQUEST', invalid);
+    }
     const score = dto.forfeit
-      ? this.forfeitFields(dto.forfeit)
-      : { homeGoals: dto.homeGoals!, awayGoals: dto.awayGoals!, forfeit: null };
+      ? this.forfeitFields(t, dto.forfeit)
+      : {
+          homeGoals: homeGoals!,
+          awayGoals: awayGoals!,
+          // Without new set scores, saved ones stay only if they still fit.
+          sets:
+            dto.sets?.map(({ home, away }) => ({ home, away })) ??
+            (match.homeGoals === homeGoals && match.awayGoals === awayGoals
+              ? (match.sets ?? null)
+              : null),
+          forfeit: null,
+        };
     const cards = dto.cards
       ? {
           home: {
@@ -988,23 +1074,27 @@ export class TournamentPhasesService {
       m.leg === 1
         ? await this.matchModel.findOne({ firstLegMatchId: m._id })
         : null;
-    Object.assign(m, this.forfeitFields(forfeit), {
+    Object.assign(m, this.forfeitFields(t, forfeit), {
       status: 'COMPLETED',
       resultAt: new Date(),
     });
     if (!leg2) return this.decideTie(t, m, otherSide(forfeit));
     await m.save();
-    Object.assign(leg2, this.forfeitFields(otherSide(forfeit)), {
+    Object.assign(leg2, this.forfeitFields(t, otherSide(forfeit)), {
       status: 'COMPLETED',
       resultAt: new Date(),
     });
     await this.decideTie(t, leg2, forfeit);
   }
 
-  private forfeitFields(forfeit: MatchSide) {
+  /** 3–0 for football and the rest; in set sports, the sets a win takes. */
+  private forfeitFields(t: TournamentDocument, forfeit: MatchSide) {
+    const sets = bestOfOf(t);
+    const score = sets === null ? FORFEIT_SCORE : setsToWin(sets);
     return {
-      homeGoals: forfeit === 'HOME' ? 0 : FORFEIT_SCORE,
-      awayGoals: forfeit === 'AWAY' ? 0 : FORFEIT_SCORE,
+      homeGoals: forfeit === 'HOME' ? 0 : score,
+      awayGoals: forfeit === 'AWAY' ? 0 : score,
+      sets: null,
       penHome: null,
       penAway: null,
       forfeit,
@@ -1055,12 +1145,63 @@ export class TournamentPhasesService {
     const placements = out.qualifiers
       .slice(0, 3)
       .map((q, i) => ({ place: i + 1, teamId: oid(q.teamId) }));
-    await this.tournamentModel.updateOne(
-      { _id: t._id, status: { $in: ['LEAGUE_IN_PROGRESS', 'COMPLETED'] } },
-      { $set: { status: 'COMPLETED', placements } },
-    );
-    t.status = 'COMPLETED';
+    await this.complete(t, 'LEAGUE_IN_PROGRESS', placements);
     return out;
+  }
+
+  /**
+   * Completes the tournament, or only updates `placements` when it already is
+   * (an edited final). Players are notified on the move to COMPLETED alone:
+   * the previous status comes from the same atomic write, so neither a
+   * corrected score nor two results saved at once notifies twice.
+   */
+  private async complete(
+    t: TournamentDocument,
+    from: TournamentStatus,
+    placements: { place: number; teamId: Types.ObjectId | null }[],
+  ) {
+    const before = await this.tournamentModel
+      .findOneAndUpdate(
+        { _id: t._id, status: { $in: [from, 'COMPLETED'] } },
+        { $set: { status: 'COMPLETED', placements } },
+        { new: false },
+      )
+      .select('status')
+      .lean();
+    t.status = 'COMPLETED';
+    if (before?.status === from) void this.notifyCompleted(t, placements);
+  }
+
+  /**
+   * Tells every player and captain of the approved teams that the tournament
+   * is over. Never throws: the result is already saved.
+   */
+  private async notifyCompleted(
+    t: TournamentDocument,
+    placements: { place: number; teamId: Types.ObjectId | null }[],
+  ) {
+    try {
+      const teams = await this.teamModel
+        .find({ tournamentId: t._id, ...APPROVED_REGISTRATION })
+        .select('name players captainId')
+        .lean();
+      const userIds = teams
+        .flatMap((team) => [team.captainId, ...(team.players ?? [])])
+        .filter(Boolean)
+        .map(String);
+      const championId = placements.find((p) => p.place === 1)?.teamId;
+      const champion = teams.find((x) => String(x._id) === String(championId));
+      await this.notifications.notifyUsers(userIds, {
+        title: 'Tournament finished',
+        body: champion
+          ? `${t.title} is over. ${champion.name} won! See the final results.`
+          : `${t.title} is over. See the final results.`,
+        type: 'tournament',
+        refId: String(t._id),
+      });
+    } catch (err) {
+      this.logger.error(`Tournament completed notification failed: ${err}`);
+    }
   }
 
   private async leagueOnlyState(
@@ -1128,11 +1269,7 @@ export class TournamentPhasesService {
       { _id: phase._id },
       { $set: { status: 'COMPLETED' } },
     );
-    await this.tournamentModel.updateOne(
-      { _id: t._id, status: { $in: ['KNOCKOUT_IN_PROGRESS', 'COMPLETED'] } },
-      { $set: { status: 'COMPLETED', placements } },
-    );
-    t.status = 'COMPLETED';
+    await this.complete(t, 'KNOCKOUT_IN_PROGRESS', placements);
   }
 
   // -------------------------------------------------------------------------
@@ -1551,10 +1688,44 @@ export class TournamentPhasesService {
         nextLeg2[sideField(otherSide(d.winnerToSide as MatchSide))] =
           d.winnerTeamId as Types.ObjectId;
     }
+    this.assignKnockoutVenues(t, docs);
     await this.roundModel.insertMany(
       thirdRound ? [...rounds, thirdRound] : rounds,
     );
     await this.matchModel.insertMany(docs);
+  }
+
+  /**
+   * Spreads each knockout round (and leg) over the tournament's fields or
+   * courts: matches of a round are played side by side, `venues` at a time.
+   * Byes take no venue.
+   */
+  private assignKnockoutVenues(
+    t: TournamentDocument,
+    docs: Record<string, any>[],
+  ) {
+    const type = venueTypeOf(t);
+    const byRound = new Map<string, Record<string, any>[]>();
+    for (const d of docs) {
+      if (d.isBye) continue;
+      const key = `${String(d.roundId)}:${d.leg}`;
+      byRound.set(key, [...(byRound.get(key) ?? []), d]);
+    }
+    for (const matches of byRound.values()) {
+      const placed = assignVenues(
+        matches.map((d) => ({
+          d,
+          home: null as string | null,
+          away: null as string | null,
+        })),
+        t.settings.venues ?? 1,
+      );
+      for (const { d, timeSlot, venue } of placed) {
+        d.timeSlot = timeSlot;
+        d.venue = venue;
+        d.venueName = venueName(type, venue);
+      }
+    }
   }
 
   async getBracket(tournamentId: string) {
@@ -1581,6 +1752,7 @@ export class TournamentPhasesService {
         ? {
             home: m.homeGoals,
             away: m.awayGoals,
+            ...(m.sets?.length ? { sets: m.sets } : {}),
             ...(m.penHome != null
               ? { penalties: { home: m.penHome, away: m.penAway } }
               : {}),
@@ -1656,19 +1828,20 @@ export class TournamentPhasesService {
       throw tournamentError('TOURNAMENT_NOT_FOUND', 'Tournament not found');
     if (!t.settings || !Object.keys(t.settings).length) {
       // Tournaments created before formats existed.
-      t.settings = normalizeSettings(t.format ?? 'KNOCKOUT');
+      t.settings = normalizeSettings(
+        t.format ?? 'KNOCKOUT',
+        {},
+        undefined,
+        t.sportType,
+      );
     }
     return t;
   }
 
+  /** The tournament, if the caller may manage it (see TournamentAccessService). */
   private async loadOwned(id: string, userId: string) {
     const t = await this.loadTournament(id);
-    if (String(t.createdBy) !== userId) {
-      throw tournamentError(
-        'NOT_ORGANIZER',
-        'Only the tournament organizer can do this',
-      );
-    }
+    await this.access.assertCanManage(t, userId);
     return t;
   }
 
@@ -1852,12 +2025,81 @@ export class TournamentPhasesService {
   }
 
   /** Used by TournamentsService when a tournament is created. */
-  async initFormat(t: TournamentDocument, format: TournamentFormat) {
+  async initFormat(
+    t: TournamentDocument,
+    format: TournamentFormat,
+    settings: TournamentSettings = normalizeSettings(
+      format,
+      {},
+      undefined,
+      t.sportType,
+    ),
+  ) {
     t.format = format;
     t.type = format.toLowerCase();
-    t.settings = normalizeSettings(format);
+    t.settings = settings;
     t.markModified('settings');
     await t.save();
     await this.ensurePhases(t);
   }
+}
+
+/**
+ * Best of 1 or 3 for a set sport (tennis, badminton, padel), null for every
+ * other sport. Set-sport tournaments saved before `bestOf` get the default.
+ */
+function bestOfOf(t: {
+  sportType?: string | null;
+  settings?: TournamentSettings | null;
+}): number | null {
+  if (!isSetSport(t.sportType)) return null;
+  return t.settings?.bestOf ?? DEFAULT_BEST_OF;
+}
+
+/** Why sets won `home`–`away` can't end a best-of-`bestOf` match, or null. */
+export function setScoreError(
+  home: number,
+  away: number,
+  bestOf: number,
+): string | null {
+  const need = setsToWin(bestOf);
+  const ok = Math.max(home, away) === need && Math.min(home, away) < need;
+  if (ok) return null;
+  return bestOf === 1
+    ? 'Best of 1: the score is 1–0 or 0–1'
+    : `Best of ${bestOf}: the winner takes ${need} sets and the loser fewer (e.g. ${need}–0, ${need}–${need - 1})`;
+}
+
+/** Sets won by each side. */
+export function setsWon(sets: { home: number; away: number }[]) {
+  return {
+    home: sets.filter((s) => s.home > s.away).length,
+    away: sets.filter((s) => s.away > s.home).length,
+  };
+}
+
+/** Why these set scores can't be a finished best-of-`bestOf` match, or null. */
+export function setsError(
+  sets: { home: number; away: number }[],
+  sportType: string | null | undefined,
+  bestOf: number,
+): string | null {
+  const rules = setRulesFor(sportType);
+  if (!rules) return 'This sport has no set scores';
+  const { raceTo, winBy, cap } = rules;
+  const need = setsToWin(bestOf);
+  for (const [i, { home, away }] of sets.entries()) {
+    const before = setsWon(sets.slice(0, i));
+    if (before.home === need || before.away === need)
+      return `Set ${i + 1} was played after the match was already decided`;
+    if (invalidGameReason({ a: home, b: away }, raceTo, winBy, cap))
+      return `Set ${i + 1} can't end ${home}–${away}: first to ${raceTo}, win by ${winBy}, max ${cap}`;
+  }
+  const won = setsWon(sets);
+  return setScoreError(won.home, won.away, bestOf);
+}
+
+/** Field or court, from the tournament (set on create from its group's sport). */
+function venueTypeOf(t: { venueType?: VenueType | null }): VenueType {
+  return t.venueType ?? 'FIELD';
 }

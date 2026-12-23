@@ -12,6 +12,7 @@ import {
   ArrayMaxSize,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import { NormalizeSportValue } from '../../common/decorators/normalize-sport-value.decorator';
 import { JerseyColorDto } from './jersey-color.dto';
 
 export class UpdateGroupDto {
@@ -43,6 +44,7 @@ export class UpdateGroupDto {
   })
   @IsOptional()
   @IsString()
+  @NormalizeSportValue()
   sportType?: string;
 
   @ApiProperty({ example: 'bangkok-fc', required: false })

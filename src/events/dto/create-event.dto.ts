@@ -13,6 +13,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { NormalizeSportValue } from '../../common/decorators/normalize-sport-value.decorator';
 
 export class CreateEventDto {
   @ApiProperty({ example: 'Friday Night Football', minLength: 2 })
@@ -62,6 +63,7 @@ export class CreateEventDto {
   })
   @IsOptional()
   @IsString()
+  @NormalizeSportValue()
   sportType?: string;
 
   @ApiProperty({
@@ -128,6 +130,19 @@ export class CreateEventDto {
   @IsOptional()
   @IsBoolean()
   isAllowExtraPlayer?: boolean;
+
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'Check-in & attendance. When true, players are marked arrived (by ' +
+      'scanning the venue QR or by the organizer) and ONLY checked-in ' +
+      'players are charged after the match or have prepaid deducted. ' +
+      'Defaults to false. Ignored on challenge events.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  checkInEnabled?: boolean;
 
   @ApiProperty({
     example: '2026-07-01T18:00:00.000Z',

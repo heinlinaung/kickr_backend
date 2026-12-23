@@ -8,11 +8,19 @@
  * owns the rules, so every rule can be unit-tested without a database.
  */
 import {
+  BEST_OF_OPTIONS,
+  BestOf,
+  DEFAULT_BEST_OF,
   DEFAULT_KNOCKOUT,
   DEFAULT_LEAGUE,
   DEFAULT_QUALIFICATION,
   KnockoutSettings,
   LeagueSettings,
+  DAY_MS,
+  MAX_PLAY_DAYS,
+  MAX_VENUES,
+  MIN_PLAY_DAYS,
+  MIN_VENUES,
   PointsSettings,
   QualificationSettings,
   RED_CARD_POINTS,
@@ -21,6 +29,7 @@ import {
   TournamentFormat,
   TournamentSettings,
   YELLOW_CARD_POINTS,
+  isSetSport,
 } from './tournament.constants';
 
 export type Rng = () => number;
@@ -103,40 +112,84 @@ export interface FormatInput {
   league?: Partial<LeagueSettings> | null;
   qualification?: Partial<QualificationSettings> | null;
   knockout?: Partial<KnockoutSettings> | null;
+  venues?: number | null;
+  bestOf?: number | null;
+}
+
+/**
+ * How many best-of-rest places fill the bracket when `bestThirdPlaced` is on
+ * and no `bestOfRest` is given: enough to reach the next power of two above
+ * the direct qualifiers, at most one per group. 2 groups × 2 → 2 (6 teams,
+ * 2 byes); 3 × 2 → 2 (8); 6 × 2 → 4 (16). 0 for a single table.
+ */
+export function fillBestOfRest(
+  groupCount: number,
+  qualifyPerGroup: number,
+): number {
+  if (groupCount < 2) return 0;
+  const direct = groupCount * qualifyPerGroup;
+  return Math.min(groupCount, nextPowerOfTwo(direct + 1) - direct);
 }
 
 /**
  * Fills defaults and drops the parts a format doesn't use: `league` is
  * omitted for KNOCKOUT, `qualification` and `knockout` for LEAGUE.
+ *
+ * With `teamCount`, a league that gives `teamsPerGroup` but no `groupCount`
+ * gets as many groups as those teams need (8 teams, 4 per group → 2 groups).
+ *
+ * With a set sport (`sportType` tennis, badminton, padel), `bestOf` is kept
+ * (default `DEFAULT_BEST_OF`); for every other sport it is dropped.
  */
 export function normalizeSettings(
   format: TournamentFormat,
   input: FormatInput = {},
+  teamCount?: number,
+  sportType?: string | null,
 ): TournamentSettings {
   const settings: TournamentSettings = {};
   if (format !== 'KNOCKOUT') {
     const l = input.league ?? {};
+    const teamsPerGroup = l.teamsPerGroup ?? null;
+    const derivedGroups =
+      l.groupCount == null && teamsPerGroup && teamCount
+        ? Math.max(1, Math.ceil(teamCount / teamsPerGroup))
+        : undefined;
     settings.league = {
       ...DEFAULT_LEAGUE,
       ...stripUndefined(l),
+      ...(derivedGroups !== undefined && { groupCount: derivedGroups }),
       points: { ...DEFAULT_LEAGUE.points, ...stripUndefined(l.points ?? {}) },
       tiebreakers: l.tiebreakers
         ? [...l.tiebreakers]
         : [...DEFAULT_LEAGUE.tiebreakers],
-      teamsPerGroup: l.teamsPerGroup ?? null,
+      teamsPerGroup,
     };
   }
   if (format === 'LEAGUE_KNOCKOUT') {
-    settings.qualification = {
+    const qi = input.qualification ?? {};
+    const q: QualificationSettings = {
       ...DEFAULT_QUALIFICATION,
-      ...stripUndefined(input.qualification ?? {}),
+      ...stripUndefined(qi),
     };
+    if (qi.bestOfRest == null && qi.bestThirdPlaced) {
+      q.bestOfRest = fillBestOfRest(
+        settings.league!.groupCount,
+        q.qualifyPerGroup,
+      );
+    }
+    q.bestThirdPlaced = qi.bestThirdPlaced ?? q.bestOfRest > 0;
+    settings.qualification = q;
   }
   if (format !== 'LEAGUE') {
     settings.knockout = {
       ...DEFAULT_KNOCKOUT,
       ...stripUndefined(input.knockout ?? {}),
     };
+  }
+  settings.venues = input.venues ?? MIN_VENUES;
+  if (isSetSport(sportType)) {
+    settings.bestOf = (input.bestOf ?? DEFAULT_BEST_OF) as BestOf;
   }
   return settings;
 }
@@ -161,6 +214,13 @@ export function validateSettings(
     if (new Set(l.tiebreakers).size !== l.tiebreakers.length) {
       return 'tiebreakers must not repeat';
     }
+    if (
+      !Number.isInteger(l.playDays) ||
+      l.playDays < MIN_PLAY_DAYS ||
+      l.playDays > MAX_PLAY_DAYS
+    ) {
+      return `playDays must be between ${MIN_PLAY_DAYS} and ${MAX_PLAY_DAYS}`;
+    }
     if (teamCount >= 2 && l.groupCount * 2 > teamCount) {
       return `${l.groupCount} groups need at least ${l.groupCount * 2} teams (2 per group); there are ${teamCount}`;
     }
@@ -168,8 +228,33 @@ export function validateSettings(
       return `${l.groupCount} groups of ${l.teamsPerGroup} can't hold ${teamCount} teams`;
     }
   }
+  if (
+    s.venues !== undefined &&
+    (!Number.isInteger(s.venues) ||
+      s.venues < MIN_VENUES ||
+      s.venues > MAX_VENUES)
+  ) {
+    return `venues must be between ${MIN_VENUES} and ${MAX_VENUES}`;
+  }
+  if (s.bestOf !== undefined) {
+    if (!(BEST_OF_OPTIONS as readonly number[]).includes(s.bestOf)) {
+      return `bestOf must be one of: ${BEST_OF_OPTIONS.join(', ')}`;
+    }
+    // Set sports have no aggregate over two legs: a tie is one match.
+    if (s.knockout && s.knockout.legs !== 1) {
+      return 'Knockout ties are a single match in tennis, badminton and padel (legs must be 1)';
+    }
+  }
   const q = s.qualification;
   if (format === 'LEAGUE_KNOCKOUT' && l && q) {
+    if (q.bestThirdPlaced === false && q.bestOfRest > 0) {
+      return 'bestOfRest needs bestThirdPlaced (or leave bestThirdPlaced out)';
+    }
+    if (q.bestThirdPlaced && q.bestOfRest === 0) {
+      return l.groupCount === 1
+        ? 'bestThirdPlaced needs more than one group'
+        : 'bestThirdPlaced needs bestOfRest of at least 1';
+    }
     if (l.groupCount === 1 && q.bestOfRest > 0) {
       return 'bestOfRest needs more than one group';
     }
@@ -497,6 +582,119 @@ export function orderForRest<T extends Fixture>(fixtures: T[]): T[] {
     out.push(prev);
   }
   return out;
+}
+
+/**
+ * The play day (1-based) of `matchday` when `totalMatchdays` matchdays are
+ * split over `playDays` days: in order, as evenly as possible, earlier days
+ * taking the extra. Never more days than matchdays.
+ */
+export function playDayOf(
+  matchday: number,
+  totalMatchdays: number,
+  playDays: number,
+): number {
+  const days = Math.max(1, Math.min(playDays, totalMatchdays));
+  if (totalMatchdays <= 0) return 1;
+  return Math.floor(((matchday - 1) * days) / totalMatchdays) + 1;
+}
+
+/**
+ * Splits fixtures into play days by matchday, then orders each day for rest
+ * (see orderForRest) without pulling a match into an earlier day.
+ */
+export function scheduleByDay<T extends Fixture>(
+  fixtures: T[],
+  playDays: number,
+): (T & { playDay: number })[] {
+  const total = Math.max(0, ...fixtures.map((f) => f.matchday));
+  const byDay = new Map<number, T[]>();
+  for (const f of fixtures) {
+    const day = playDayOf(f.matchday, total, playDays);
+    byDay.set(day, [...(byDay.get(day) ?? []), f]);
+  }
+  return [...byDay.keys()]
+    .sort((a, b) => a - b)
+    .flatMap((day) =>
+      orderForRest(byDay.get(day)!).map((f) => ({ ...f, playDay: day })),
+    );
+}
+
+/**
+ * Spreads already-ordered matches over `venues` fields or courts played at
+ * the same time. Day by day (matches without `playDay` are one day), each
+ * time slot takes up to `venues` matches in order, never one team twice in a
+ * slot, preferring teams that didn't play the slot before. A match never
+ * moves to another day. With one venue the order is kept as is.
+ *
+ * Returns the matches in play order (day, slot, venue).
+ */
+export function assignVenues<
+  T extends {
+    home: string | null;
+    away: string | null;
+    playDay?: number | null;
+  },
+>(ordered: T[], venues: number): (T & { timeSlot: number; venue: number })[] {
+  const v = Math.max(1, Math.floor(venues) || 1);
+  const days = new Map<number, T[]>();
+  for (const m of ordered) {
+    const d = m.playDay ?? 1;
+    days.set(d, [...(days.get(d) ?? []), m]);
+  }
+  const out: (T & { timeSlot: number; venue: number })[] = [];
+  for (const day of [...days.keys()].sort((a, b) => a - b)) {
+    const remaining = [...days.get(day)!];
+    if (v === 1) {
+      remaining.forEach((m, i) =>
+        out.push({ ...m, timeSlot: i + 1, venue: 1 }),
+      );
+      continue;
+    }
+    let prev = new Set<string>();
+    let slot = 0;
+    while (remaining.length) {
+      slot++;
+      const busy = new Set<string>();
+      const picked: T[] = [];
+      const teams = (m: T) => [m.home, m.away].filter((x): x is string => !!x);
+      const take = (rested: boolean) => {
+        for (let i = 0; i < remaining.length && picked.length < v; ) {
+          const ts = teams(remaining[i]);
+          const free = ts.every((t) => !busy.has(t));
+          const ok = free && (!rested || ts.every((t) => !prev.has(t)));
+          if (ok) {
+            ts.forEach((t) => busy.add(t));
+            picked.push(remaining.splice(i, 1)[0]);
+          } else i++;
+        }
+      };
+      take(true);
+      take(false);
+      picked.forEach((m, i) =>
+        out.push({ ...m, timeSlot: slot, venue: i + 1 }),
+      );
+      prev = busy;
+    }
+  }
+  return out;
+}
+
+/**
+ * Why `playDays` doesn't fit the tournament's dates, or null. Only checked
+ * when both `startDate` and `endDate` are set.
+ */
+export function playDaysOutsideTournament(
+  t: { startDate?: Date | string | null; endDate?: Date | string | null },
+  playDays: number | undefined,
+): string | null {
+  if (!playDays || !t.startDate || !t.endDate) return null;
+  const available = Math.ceil(
+    (new Date(t.endDate).getTime() - new Date(t.startDate).getTime()) / DAY_MS,
+  );
+  return playDays > available
+    ? `playDays ${playDays} doesn't fit the tournament's ${available} day(s)`
+    : null;
 }
 
 // ---------------------------------------------------------------------------

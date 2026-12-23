@@ -1,5 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsEnum,
   IsInt,
   IsOptional,
@@ -7,7 +10,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { MATCH_SIDES } from '../tournament.constants';
+import { BEST_OF_OPTIONS, MATCH_SIDES } from '../tournament.constants';
 
 export class PenaltiesDto {
   @ApiProperty({ example: 4 })
@@ -16,6 +19,18 @@ export class PenaltiesDto {
   home: number;
 
   @ApiProperty({ example: 3 })
+  @IsInt()
+  @Min(0)
+  away: number;
+}
+
+export class SetScoreDto {
+  @ApiProperty({ example: 21 })
+  @IsInt()
+  @Min(0)
+  home: number;
+
+  @ApiProperty({ example: 19 })
   @IsInt()
   @Min(0)
   away: number;
@@ -51,8 +66,27 @@ export class MatchCardsDto {
 
 export class MatchResultDto {
   @ApiPropertyOptional({
+    type: [SetScoreDto],
+    description:
+      'Tennis, badminton and padel only: the score of each set, in play order. ' +
+      '`homeGoals` / `awayGoals` (sets won) are worked out from it and can be left out.',
+    example: [
+      { home: 21, away: 19 },
+      { home: 18, away: 21 },
+      { home: 21, away: 15 },
+    ],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(Math.max(...BEST_OF_OPTIONS))
+  @ValidateNested({ each: true })
+  @Type(() => SetScoreDto)
+  sets?: SetScoreDto[];
+
+  @ApiPropertyOptional({
     example: 2,
-    description: 'Required unless `forfeit` is set',
+    description: 'Required unless `forfeit` or `sets` is given',
   })
   @IsOptional()
   @IsInt()
@@ -61,7 +95,7 @@ export class MatchResultDto {
 
   @ApiPropertyOptional({
     example: 2,
-    description: 'Required unless `forfeit` is set',
+    description: 'Required unless `forfeit` or `sets` is given',
   })
   @IsOptional()
   @IsInt()

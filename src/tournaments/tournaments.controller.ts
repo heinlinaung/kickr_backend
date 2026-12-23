@@ -44,6 +44,8 @@ export class TournamentsController {
       '- The new tournament starts in status `REGISTRATION_OPEN` with `currentTeams: 0`.\n' +
       '- **totalDays** (optional, 1–365): how long it runs, from `startDate` (or now). Sets `endDate`; ' +
       'once past, it leaves the group listing and shows in `GET /tournaments/group/{groupId}/history`.\n' +
+      '- **endDate** (optional, ISO date): when it ends, instead of `totalDays` (sending both is ' +
+      '`400 INVALID_REQUEST`). Must be after `startDate`, or after now without one.\n' +
       '- **registerCloseDuration** (optional, 1–365): how many days registration stays open, from now. ' +
       'Sets `registrationCloseAt`; after it every registration path returns an error. Must not be after ' +
       '`startDate` or `endDate` (`400 INVALID_REQUEST`).\n\n' +
@@ -67,6 +69,50 @@ export class TournamentsController {
   })
   joinByCode(@CurrentUser() user: any, @Body() dto: JoinTournamentByCodeDto) {
     return this.tournamentsService.joinByCode(user._id.toString(), dto);
+  }
+
+  /**
+   * Declared BEFORE `@Get(':id')` on purpose — Nest matches routes in
+   * declaration order, and `home` would otherwise be swallowed as an `:id`.
+   */
+  @Get('home')
+  @ApiOperation({
+    summary: "The caller's running tournaments, for the home screen",
+    description:
+      'Running tournaments linked to the caller (user id from the token), newest first. A tournament ' +
+      'is included when the caller:\n\n' +
+      '- organized it (`createdBy`), or\n' +
+      '- is captain or player of a team in it (withdrawn / rejected teams do not count), or\n' +
+      '- is an approved member of its group (`groupId`).\n\n' +
+      '`COMPLETED` / `CANCELLED` ones and those past their `endDate` are left out, as in ' +
+      '`GET /tournaments/group/{groupId}`.\n\n' +
+      'Each row is the tournament document plus:\n' +
+      '- **createdByMe**: `true` when the caller is the organizer.\n' +
+      '- **myTeam**: `{ _id, name, isCaptain }` for the caller’s team, or `null`.\n\n' +
+      'Errors: `400` unknown status.',
+  })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    example: 'REGISTRATION_OPEN',
+    description: 'Optional filter, same values as the group list.',
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    example: 20,
+    description: 'How many to return, 1–50. Default 20.',
+  })
+  listForHome(
+    @CurrentUser() user: any,
+    @Query('status') status?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.tournamentsService.listForHome(
+      user._id.toString(),
+      status,
+      limit !== undefined ? Number(limit) : undefined,
+    );
   }
 
   /**

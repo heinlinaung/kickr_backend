@@ -72,6 +72,7 @@ import {
   pricePerPlayerCents,
   toCents,
 } from './money';
+import { chargeablePlayerFilter } from '../events/check-in';
 import {
   eventNotFinished,
   eventNotSettled,
@@ -104,11 +105,16 @@ type GroupEvent = Pick<
   | 'additionalPrice'
   | 'takeAdditionalPrice'
   | 'updatedPrice'
-> & { _id: Types.ObjectId; groupId: Types.ObjectId };
+> & {
+  _id: Types.ObjectId;
+  groupId: Types.ObjectId;
+  type?: string;
+  checkInEnabled?: boolean;
+};
 
 const EVENT_FIELDS =
   '_id title date status endTime groupId createdBy price additionalPrice ' +
-  'takeAdditionalPrice updatedPrice';
+  'takeAdditionalPrice updatedPrice type checkInEnabled';
 
 /** One member's standing on one event, with display data attached. */
 interface MemberLine {
@@ -413,7 +419,8 @@ export class FinanceService {
    * guests are covered by their sponsor and anonymous players have no
    * account to pay from, so neither is billed. `collected` counts every
    * approved payment, including one from a member who has since left —
-   * that money was received.
+   * that money was received. On a check-in event only checked-in players
+   * are billed (see events/check-in.ts).
    */
   private async computeIncome(
     event: GroupEvent,
@@ -425,6 +432,8 @@ export class FinanceService {
           eventId: event._id,
           status: 'joined',
           userId: { $exists: true, $ne: null },
+          // Check-in events bill only players who turned up.
+          ...chargeablePlayerFilter(event),
         })
         .populate('userId', 'name username displayName')
         .select('userId')

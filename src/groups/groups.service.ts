@@ -27,6 +27,7 @@ import {
 } from '../locations/locations.service';
 import { EventsService } from '../events/events.service';
 import { PhotosService } from '../photos/photos.service';
+import { VideosService } from '../videos/videos.service';
 import { SportTypesService } from '../sport-types/sport-types.service';
 import { PlansService } from '../plans/plans.service';
 import { groupDeepLink } from '../common/deep-links';
@@ -94,6 +95,7 @@ export class GroupsService {
     private readonly locationsService: LocationsService,
     private readonly eventsService: EventsService,
     private readonly photosService: PhotosService,
+    private readonly videosService: VideosService,
     private readonly sportTypesService: SportTypesService,
     private readonly plansService: PlansService,
     private readonly financeService: FinanceService,
@@ -135,12 +137,18 @@ export class GroupsService {
     // metered. Counted before anything is written, so a refusal leaves no
     // half-created group or membership behind.
     const limits = await this.plansService.limitsFor(ownerId);
+    // Development: raise the cap to at least 5 so testing isn't blocked by
+    // the seeded plan row. Never lowers a higher (or unlimited) limit.
+    const maxGroupsOwned =
+      this.config.get<string>('NODE_ENV') === 'development'
+        ? Math.max(limits.maxGroupsOwned, 5)
+        : limits.maxGroupsOwned;
     const owned = await this.groupModel.countDocuments({
       ownerId: new Types.ObjectId(ownerId),
     });
-    if (owned >= limits.maxGroupsOwned) {
+    if (owned >= maxGroupsOwned) {
       throw new BadRequestException(
-        `Your plan allows owning at most ${limits.maxGroupsOwned} groups — ` +
+        `Your plan allows owning at most ${maxGroupsOwned} groups — ` +
           'delete one to create another',
       );
     }
@@ -246,6 +254,16 @@ export class GroupsService {
       fund,
       hasTournament: tournamentCount > 0,
       tournamentCount,
+      // Set by a superadmin approving the group's tournament permission
+      // request. Explicit because `.lean()` skips schema defaults, so groups
+      // saved before the field existed would otherwise omit it.
+      tournamentEnabled: !!group.tournamentEnabled,
+      // Whether to show "Create tournament": the group has permission AND the
+      // caller is an approved owner/admin (TournamentAccessService.assertCanCreate).
+      canCreateTournament:
+        !!group.tournamentEnabled &&
+        member?.status === 'approved' &&
+        ['owner', 'admin'].includes(member.role),
       userRole: member?.role ?? null,
       memberStatus: member?.status ?? null,
       // Whether the CALLER holds this group's cashier seat, so the client can
@@ -733,7 +751,7 @@ export class GroupsService {
       groupId: groupObjectId,
     });
 
-    const [members, messages, locations, photos] = await Promise.all([
+    const [members, messages, locations, photos, videos] = await Promise.all([
       this.memberModel.deleteMany({ groupId: groupObjectId }),
       this.messageModel.deleteMany({ groupId: groupObjectId }),
       this.locationModel.deleteMany({ groupId: groupObjectId }),
@@ -742,6 +760,8 @@ export class GroupsService {
       // double-count. Remote files are best-effort inside the service, so a
       // slow ImageKit cannot fail the whole delete.
       this.photosService.removeAllForTarget('group', groupId),
+      // Video links: rows only, nothing remote to clean up.
+      this.videosService.removeAllForGroup(groupId),
     ]);
 
     await this.groupModel.deleteOne({ _id: groupObjectId });
@@ -755,6 +775,7 @@ export class GroupsService {
         members: members.deletedCount ?? 0,
         messages: messages.deletedCount ?? 0,
         photos: photos.photos,
+        videos: videos.videos,
         locations: locations.deletedCount ?? 0,
       },
       // NOT deleted, and reported so the caller knows they are stranded rather

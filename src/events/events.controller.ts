@@ -29,6 +29,7 @@ import { multerMemoryImageOptions } from '../common/upload/multer-memory.config'
 import { EventsService } from './events.service';
 import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
+import { UpdatePlayersDurationDto } from './dto/update-players-duration.dto';
 import { UpdateEventStatusDto } from './dto/update-event-status.dto';
 import { GenerateTeamsDto } from './dto/generate-teams.dto';
 import { GenerateMatchesDto } from './dto/generate-matches.dto';
@@ -326,6 +327,32 @@ export class EventsController {
     return this.eventsService.update(id, user._id.toString(), dto);
   }
 
+  @Patch(':id/players-duration')
+  @ApiOperation({
+    summary: 'Change the player count and/or duration of an event',
+    description:
+      'Shortcut for the two most-edited fields. Send `maxPlayers`, ' +
+      '`duration` (minutes, 60-1440), or both. Organizer only, not once ' +
+      'done. Raising maxPlayers promotes players from the waitlist.',
+  })
+  @ApiResponse({ status: 403, description: 'Caller is not the organizer' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Event is done, no field sent, or maxPlayers below the joined count',
+  })
+  updatePlayersAndDuration(
+    @Param('id') id: string,
+    @CurrentUser() user: any,
+    @Body() dto: UpdatePlayersDurationDto,
+  ) {
+    return this.eventsService.updatePlayersAndDuration(
+      id,
+      user._id.toString(),
+      dto,
+    );
+  }
+
   @Delete(':id')
   @ApiOperation({ summary: 'Delete an event (organizer only, not once done)' })
   @ApiResponse({ status: 403, description: 'Caller is not the organizer' })
@@ -362,11 +389,39 @@ export class EventsController {
   }
 
   @Post(':id/join')
+  @ApiOperation({
+    summary: 'Join an event (or its waitlist when full)',
+    description:
+      'Joins the event while it is in `join` and under `maxPlayers`. When ' +
+      'the event is FULL, the caller is added to the waitlist instead and ' +
+      'the response carries `waitlisted: true` and `waitlistPosition`. When ' +
+      'a spot frees up (a player leaves or is removed, a guest is withdrawn, ' +
+      'the organizer raises `maxPlayers`, or registration reopens) the first ' +
+      'person on the waitlist is moved onto the roster automatically and ' +
+      'gets a notification.',
+  })
   join(@Param('id') id: string, @CurrentUser() user: any) {
     return this.eventsService.join(id, user._id.toString());
   }
 
+  @Get(':id/waitlist')
+  @ApiOperation({
+    summary: "List an event's waitlist in queue order",
+    description:
+      "Oldest first. `myPosition` is the caller's 1-based place in the " +
+      'queue, or null when they are not waiting.',
+  })
+  getWaitlist(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.eventsService.getWaitlist(id, user._id.toString());
+  }
+
   @Delete(':id/join')
+  @ApiOperation({
+    summary: 'Leave an event or its waitlist',
+    description:
+      'Leaving the waitlist is always allowed. Leaving the roster frees a ' +
+      'spot, which goes to the first person on the waitlist automatically.',
+  })
   leave(@Param('id') id: string, @CurrentUser() user: any) {
     return this.eventsService.leave(id, user._id.toString());
   }
@@ -422,6 +477,76 @@ export class EventsController {
       id,
       user._id.toString(),
       targetUserId,
+    );
+  }
+
+  // --- Check-in & attendance ---------------------------------------------
+
+  @Post(':id/check-in')
+  @ApiOperation({
+    summary: 'Check yourself in at the venue (QR scan)',
+    description:
+      'Only on events created with `checkInEnabled`. The caller must be on ' +
+      'the roster. Open from 2 hours before kick-off (while in `join`) and ' +
+      'through `preparation`, `ready_to_play` and `playing`; closed from ' +
+      '`after_match`. Idempotent — a second scan keeps the first time. ' +
+      'Returns `{ playerId, userId, type, guestName, checkedIn, ' +
+      'checkInTime, checkedInBy }`.',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Check-in not enabled, not open yet, or closed',
+  })
+  @ApiResponse({ status: 403, description: 'Caller has not joined' })
+  @ApiResponse({ status: 404, description: 'Event not found' })
+  checkIn(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.eventsService.checkInSelf(id, user._id.toString());
+  }
+
+  @Put(':id/players/:playerId/check-in')
+  @ApiOperation({
+    summary: 'Mark a player arrived (organizer)',
+    description:
+      "Owner/admin (or the event creator). `playerId` is the player's user " +
+      'id, or the roster row id for a guest/anonymous player. Allowed from ' +
+      '2 hours before kick-off up to and including `after_match`, so the ' +
+      'list can be fixed before charging. Idempotent. With check-in on, ' +
+      'only checked-in players are charged and can have prepaid deducted.',
+  })
+  @ApiResponse({ status: 400, description: 'Check-in not enabled or closed' })
+  @ApiResponse({ status: 403, description: 'Caller is not the organizer' })
+  @ApiResponse({ status: 404, description: 'Player not on this event' })
+  markCheckedIn(
+    @Param('id') id: string,
+    @Param('playerId') playerId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.eventsService.setPlayerCheckIn(
+      id,
+      user._id.toString(),
+      playerId,
+      true,
+    );
+  }
+
+  @Delete(':id/players/:playerId/check-in')
+  @ApiOperation({
+    summary: "Undo a player's check-in (organizer)",
+    description: 'Same rules as the PUT. Idempotent.',
+  })
+  @ApiResponse({ status: 400, description: 'Check-in not enabled or closed' })
+  @ApiResponse({ status: 403, description: 'Caller is not the organizer' })
+  @ApiResponse({ status: 404, description: 'Player not on this event' })
+  unmarkCheckedIn(
+    @Param('id') id: string,
+    @Param('playerId') playerId: string,
+    @CurrentUser() user: any,
+  ) {
+    return this.eventsService.setPlayerCheckIn(
+      id,
+      user._id.toString(),
+      playerId,
+      false,
     );
   }
 

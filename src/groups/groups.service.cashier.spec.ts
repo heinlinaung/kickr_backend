@@ -21,6 +21,7 @@ import { LocationsService } from '../locations/locations.service';
 import { EventsService } from '../events/events.service';
 import { FinanceService } from '../finance/finance.service';
 import { PhotosService } from '../photos/photos.service';
+import { VideosService } from '../videos/videos.service';
 import { SportTypesService } from '../sport-types/sport-types.service';
 import { PlansService } from '../plans/plans.service';
 import { plansDouble, sportTypesDouble } from '../events/events.test-providers';
@@ -89,6 +90,7 @@ describe('GroupsService — cashier & payment details', () => {
           useValue: { buildGroupFund: jest.fn().mockResolvedValue(null) },
         },
         { provide: PhotosService, useValue: {} },
+        { provide: VideosService, useValue: {} },
         { provide: SportTypesService, useValue: sportTypesDouble() },
         { provide: PlansService, useValue: plansDouble() },
         { provide: ConfigService, useValue: { get: jest.fn() } },

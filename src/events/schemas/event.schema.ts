@@ -187,6 +187,15 @@ export class Event {
   isAllowExtraPlayer: boolean;
 
   /**
+   * Check-in & attendance (2026-12-14). When on, players are marked arrived
+   * (`EventPlayer.checkInTime`) by scanning the venue QR or by the organizer,
+   * and ONLY checked-in players are charged or have prepaid deducted. Off by
+   * default; ignored on challenge events. See `../check-in.ts`.
+   */
+  @Prop({ default: false })
+  checkInEnabled: boolean;
+
+  /**
    * Lifecycle state (spec §4.1). Replaces the old `open|full|done`.
    * There is no `full` — capacity is derived via the `isFull` virtual.
    */

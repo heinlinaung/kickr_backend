@@ -12,9 +12,15 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
+  BEST_OF_OPTIONS,
+  DEFAULT_BEST_OF,
   BRACKET_SEEDINGS,
   DRAW_RESOLUTIONS,
   GROUP_DRAWS,
+  MAX_PLAY_DAYS,
+  MAX_VENUES,
+  MIN_PLAY_DAYS,
+  MIN_VENUES,
   ROUND_ROBINS,
   SEEDINGS,
   TIEBREAKERS,
@@ -49,7 +55,9 @@ export class LeagueSettingsDto {
     example: 4,
     minimum: 3,
     maximum: 8,
-    description: 'Default: team count ÷ groups',
+    description:
+      'Default: team count ÷ groups. Sent without `groupCount`, sets the number of groups ' +
+      'from `maxTeams` (8 teams, 4 per group → 2 groups).',
   })
   @IsOptional()
   @IsInt()
@@ -87,6 +95,23 @@ export class LeagueSettingsDto {
   @IsIn(TIEBREAKERS, { each: true })
   @ArrayUnique()
   tiebreakers?: (typeof TIEBREAKERS)[number][];
+
+  @ApiPropertyOptional({
+    example: 3,
+    default: 1,
+    minimum: MIN_PLAY_DAYS,
+    maximum: MAX_PLAY_DAYS,
+    description:
+      'How many days the league is played over. Matchdays are split across them in order ' +
+      '(e.g. 7 matchdays over 3 days: 1–3, 4–5, 6–7). Each fixture gets `playDay`, and ' +
+      "`kickoffAt` when the tournament has a `startDate`. Must fit in the tournament's " +
+      '`startDate`–`endDate` when both are set.',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(MIN_PLAY_DAYS)
+  @Max(MAX_PLAY_DAYS)
+  playDays?: number;
 }
 
 export class QualificationSettingsDto {
@@ -98,12 +123,26 @@ export class QualificationSettingsDto {
 
   @ApiPropertyOptional({
     example: 0,
-    description: 'Extra places for the best teams just below the cut',
+    description:
+      'Extra places for the best teams just below the cut. Needs `bestThirdPlaced` ' +
+      'not false. Default: 0, or the bracket fill when `bestThirdPlaced` is true.',
   })
   @IsOptional()
   @IsInt()
   @Min(0)
   bestOfRest?: number;
+
+  @ApiPropertyOptional({
+    default: false,
+    description:
+      'The best teams ranked just below the cut also go through (the best third-placed ' +
+      'teams when `qualifyPerGroup` is 2). Without `bestOfRest`, takes as many as reach the ' +
+      'next bracket size, one per group at most: 2 groups × 2 → +2 (6 teams), ' +
+      '3 × 2 → +2 (8), 6 × 2 → +4 (16). Needs more than one group.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  bestThirdPlaced?: boolean;
 
   @ApiPropertyOptional({ enum: SEEDINGS, default: 'CROSS_GROUP' })
   @IsOptional()
@@ -137,11 +176,8 @@ export class KnockoutSettingsDto {
   bracketSeeding?: (typeof BRACKET_SEEDINGS)[number];
 }
 
-export class SetFormatDto {
-  @ApiProperty({ enum: TOURNAMENT_FORMATS, example: 'LEAGUE_KNOCKOUT' })
-  @IsEnum(TOURNAMENT_FORMATS)
-  format: (typeof TOURNAMENT_FORMATS)[number];
-
+/** Format settings shared by create and PUT /tournaments/{id}/format. */
+export class FormatSettingsDto {
   @ApiPropertyOptional({ type: LeagueSettingsDto })
   @IsOptional()
   @ValidateNested()
@@ -159,6 +195,45 @@ export class SetFormatDto {
   @ValidateNested()
   @Type(() => KnockoutSettingsDto)
   knockout?: KnockoutSettingsDto;
+
+  @ApiPropertyOptional({
+    example: 3,
+    default: 1,
+    minimum: MIN_VENUES,
+    maximum: MAX_VENUES,
+    description:
+      "Fields (football, futsal) or courts (tennis, badminton, padel…; from the group's " +
+      'sport) played on at the same time. League matches are split into time slots of this ' +
+      'many matches, never one team twice in a slot; knockout rounds likewise. Each match ' +
+      'gets `venue`, `venueName` ("Field 2" / "Court 1") and `timeSlot`.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(MIN_VENUES)
+  @Max(MAX_VENUES)
+  venues?: number;
+
+  @ApiPropertyOptional({
+    enum: BEST_OF_OPTIONS,
+    default: DEFAULT_BEST_OF,
+    description:
+      'Tennis, badminton and padel only (ignored for other sports): every match is best of ' +
+      "1 or best of 3, and results are sets won (`homeGoals` / `awayGoals`: 1–0, 2–0, 2–1), with each set's score in `sets`. " +
+      'These sports have no draws, no penalties and no two-legged knockout ties ' +
+      '(`knockout.legs` must be 1). Home & away in the league (`league.roundRobin: DOUBLE`) ' +
+      'stays optional.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsIn([...BEST_OF_OPTIONS])
+  bestOf?: number;
+}
+
+export class SetFormatDto extends FormatSettingsDto {
+  @ApiProperty({ enum: TOURNAMENT_FORMATS, example: 'LEAGUE_KNOCKOUT' })
+  @IsEnum(TOURNAMENT_FORMATS)
+  format: (typeof TOURNAMENT_FORMATS)[number];
 
   @ApiPropertyOptional({
     description:

@@ -43,6 +43,14 @@ import {
   TournamentInvitationSchema,
 } from './schemas/tournament-invitation.schema';
 import { Group, GroupSchema } from '../groups/schemas/group.schema';
+import { User, UserSchema } from '../users/schemas/user.schema';
+import {
+  TournamentPermissionRequest,
+  TournamentPermissionRequestSchema,
+} from './schemas/tournament-permission-request.schema';
+import { TournamentAccessService } from './tournament-access.service';
+import { TournamentPermissionsService } from './tournament-permissions.service';
+import { TournamentPermissionsController } from './tournament-permissions.controller';
 import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
@@ -59,6 +67,11 @@ import { NotificationsModule } from '../notifications/notifications.module';
       { name: TournamentInvitation.name, schema: TournamentInvitationSchema },
       { name: GroupMember.name, schema: GroupMemberSchema },
       { name: Group.name, schema: GroupSchema },
+      { name: User.name, schema: UserSchema },
+      {
+        name: TournamentPermissionRequest.name,
+        schema: TournamentPermissionRequestSchema,
+      },
     ]),
     NotificationsModule,
   ],
@@ -67,12 +80,15 @@ import { NotificationsModule } from '../notifications/notifications.module';
     TournamentPhasesController,
     TournamentMatchesController,
     TournamentInvitationsController,
+    TournamentPermissionsController,
     TournamentLinkController,
   ],
   providers: [
     TournamentsService,
     TournamentPhasesService,
     TournamentInvitationsService,
+    TournamentAccessService,
+    TournamentPermissionsService,
   ],
 })
 export class TournamentsModule {}

@@ -15,6 +15,7 @@ import {
   MinLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { NormalizeSportValue } from '../../common/decorators/normalize-sport-value.decorator';
 
 /**
  * Body for `POST /event-templates` (spec §4.5).
@@ -91,6 +92,7 @@ export class CreateEventTemplateDto {
   // Validated against the `sporttypes` collection in the service, same as
   // event create — not a hardcoded list here.
   @IsString()
+  @NormalizeSportValue()
   sportType?: string;
 
   @ApiProperty({

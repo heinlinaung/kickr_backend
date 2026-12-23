@@ -4,6 +4,7 @@ import { BadRequestException, HttpException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { TournamentInvitationsService } from './tournament-invitations.service';
 import { TournamentsService } from './tournaments.service';
+import { TournamentAccessService } from './tournament-access.service';
 import { Tournament } from './schemas/tournament.schema';
 import { TournamentTeam } from './schemas/tournament-team.schema';
 import { TournamentInvitation } from './schemas/tournament-invitation.schema';
@@ -41,6 +42,14 @@ describe('TournamentInvitationsService', () => {
   const memberModel: any = {};
   const tournamentsService: any = {};
   const notifications: any = {};
+  // The organizer check itself is covered in tournament-access.service.spec.
+  const access = {
+    assertCanManage: jest.fn(async (t: any, userId: string) => {
+      if (String(t.createdBy) !== userId) {
+        throw new HttpException({ code: 'NOT_ORGANIZER' }, 403);
+      }
+    }),
+  };
 
   const ORGANIZER = new Types.ObjectId();
   const ADMIN = new Types.ObjectId();
@@ -115,6 +124,7 @@ describe('TournamentInvitationsService', () => {
         { provide: getModelToken(GroupMember.name), useValue: memberModel },
         { provide: TournamentsService, useValue: tournamentsService },
         { provide: NotificationsService, useValue: notifications },
+        { provide: TournamentAccessService, useValue: access },
       ],
     }).compile();
 
