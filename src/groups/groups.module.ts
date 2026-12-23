@@ -17,6 +17,7 @@ import { Location, LocationSchema } from '../locations/schemas/location.schema';
 import { LocationsModule } from '../locations/locations.module';
 
 import { PhotosModule } from '../photos/photos.module';
+import { VideosModule } from '../videos/videos.module';
 import { SportTypesModule } from '../sport-types/sport-types.module';
 import { PlansModule } from '../plans/plans.module';
 
@@ -25,6 +26,8 @@ import { PlansModule } from '../plans/plans.module';
     // Safe direction: PhotosModule is a leaf (schemas + UploadModule only).
     // The reverse — PhotosModule importing GroupsModule — closes a cycle.
     PhotosModule,
+    // Also a leaf (its own schema + PhotosModule), used by the delete cascade.
+    VideosModule,
     MongooseModule.forFeature([
       { name: Group.name, schema: GroupSchema },
       { name: GroupMember.name, schema: GroupMemberSchema },

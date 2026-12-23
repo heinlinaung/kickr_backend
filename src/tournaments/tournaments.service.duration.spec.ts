@@ -5,6 +5,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { TournamentsService } from './tournaments.service';
 import { TournamentPhasesService } from './tournament-phases.service';
+import { TournamentAccessService } from './tournament-access.service';
 import { Tournament } from './schemas/tournament.schema';
 import { TournamentTeam } from './schemas/tournament-team.schema';
 import { TournamentMatch } from './schemas/tournament-match.schema';
@@ -30,6 +31,7 @@ describe('TournamentsService — totalDays, listing and history', () => {
   const groupModel: any = {};
   const memberModel: any = {};
   const phases = { initFormat: jest.fn() };
+  const access = { assertCanCreate: jest.fn() };
   const GROUP_ID = new Types.ObjectId().toString();
   const USER = new Types.ObjectId().toString();
 
@@ -57,14 +59,67 @@ describe('TournamentsService — totalDays, listing and history', () => {
         { provide: getModelToken(Group.name), useValue: groupModel },
         { provide: TournamentPhasesService, useValue: phases },
         { provide: ConfigService, useValue: { get: () => '' } },
+        { provide: TournamentAccessService, useValue: access },
       ],
     }).compile();
     service = m.get(TournamentsService);
   });
 
+  describe('create with format settings', () => {
+    it('builds groups from teamsPerGroup and fills best thirds', async () => {
+      access.assertCanCreate.mockResolvedValueOnce({ sportType: 'football' });
+      await service.create(USER, {
+        groupId: GROUP_ID,
+        title: 'Cup',
+        maxTeams: 8,
+        format: 'LEAGUE_KNOCKOUT',
+        league: { teamsPerGroup: 4 },
+        qualification: { qualifyPerGroup: 2, bestThirdPlaced: true },
+        venues: 3,
+      });
+      const doc = tournamentModel.create.mock.calls[0][0];
+      expect(doc).toMatchObject({ sportType: 'football', venueType: 'FIELD' });
+      expect(doc.league).toBeUndefined();
+      const [, format, settings] = phases.initFormat.mock.calls[0];
+      expect(format).toBe('LEAGUE_KNOCKOUT');
+      expect(settings.league.groupCount).toBe(2);
+      expect(settings.qualification).toMatchObject({
+        qualifyPerGroup: 2,
+        bestOfRest: 2,
+        bestThirdPlaced: true,
+      });
+      expect(settings.venues).toBe(3);
+    });
+
+    it('uses courts for racket sports', async () => {
+      access.assertCanCreate.mockResolvedValueOnce({ sportType: 'badminton' });
+      await service.create(USER, {
+        groupId: GROUP_ID,
+        title: 'Open',
+        maxTeams: 8,
+        venues: 4,
+      });
+      expect(tournamentModel.create.mock.calls[0][0].venueType).toBe('COURT');
+    });
+
+    it('rejects settings that do not fit maxTeams', async () => {
+      await expect(
+        service.create(USER, {
+          groupId: GROUP_ID,
+          title: 'Cup',
+          maxTeams: 8,
+          format: 'LEAGUE_KNOCKOUT',
+          league: { groupCount: 5 },
+        }),
+      ).rejects.toThrow(/at least 10 teams/);
+      expect(tournamentModel.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe('create', () => {
     it('sets endDate = startDate + totalDays', async () => {
       await service.create(USER, {
+        groupId: GROUP_ID,
         title: 'Cup',
         maxTeams: 8,
         startDate: '2026-12-01T09:00:00.000Z',
@@ -77,20 +132,90 @@ describe('TournamentsService — totalDays, listing and history', () => {
 
     it('counts from now without a startDate', async () => {
       const before = Date.now();
-      await service.create(USER, { title: 'Cup', maxTeams: 8, totalDays: 3 });
+      await service.create(USER, {
+        groupId: GROUP_ID,
+        title: 'Cup',
+        maxTeams: 8,
+        totalDays: 3,
+      });
       const doc = tournamentModel.create.mock.calls[0][0];
       expect(doc.endDate.getTime()).toBeGreaterThanOrEqual(before + 3 * DAY);
       expect(doc.endDate.getTime()).toBeLessThanOrEqual(Date.now() + 3 * DAY);
     });
 
+    it('stores an explicit endDate', async () => {
+      await service.create(USER, {
+        groupId: GROUP_ID,
+        title: 'Cup',
+        maxTeams: 8,
+        startDate: '2027-01-01T09:00:00.000Z',
+        endDate: '2027-01-05T18:00:00.000Z',
+      });
+      const doc = tournamentModel.create.mock.calls[0][0];
+      expect(doc.endDate).toBeInstanceOf(Date);
+      expect(doc.endDate.toISOString()).toBe('2027-01-05T18:00:00.000Z');
+    });
+
+    it('rejects endDate together with totalDays', async () => {
+      await expect(
+        service.create(USER, {
+          groupId: GROUP_ID,
+          title: 'Cup',
+          maxTeams: 8,
+          endDate: new Date(Date.now() + 5 * DAY).toISOString(),
+          totalDays: 3,
+        }),
+      ).rejects.toThrow(/not both/);
+    });
+
+    it('rejects an endDate not after startDate', async () => {
+      await expect(
+        service.create(USER, {
+          groupId: GROUP_ID,
+          title: 'Cup',
+          maxTeams: 8,
+          startDate: '2027-01-05T09:00:00.000Z',
+          endDate: '2027-01-05T09:00:00.000Z',
+        }),
+      ).rejects.toThrow(/after the start date/);
+    });
+
+    it('rejects a past endDate without startDate', async () => {
+      await expect(
+        service.create(USER, {
+          groupId: GROUP_ID,
+          title: 'Cup',
+          maxTeams: 8,
+          endDate: new Date(Date.now() - DAY).toISOString(),
+        }),
+      ).rejects.toThrow(/in the future/);
+    });
+
+    it('rejects registration closing after an explicit endDate', async () => {
+      await expect(
+        service.create(USER, {
+          groupId: GROUP_ID,
+          title: 'Cup',
+          maxTeams: 8,
+          endDate: new Date(Date.now() + 2 * DAY).toISOString(),
+          registerCloseDuration: 5,
+        }),
+      ).rejects.toThrow(/tournament ends/);
+    });
+
     it('leaves endDate null without totalDays', async () => {
-      await service.create(USER, { title: 'Cup', maxTeams: 8 });
+      await service.create(USER, {
+        groupId: GROUP_ID,
+        title: 'Cup',
+        maxTeams: 8,
+      });
       expect(tournamentModel.create.mock.calls[0][0].endDate).toBeNull();
     });
 
     it('sets registrationCloseAt = now + registerCloseDuration', async () => {
       const before = Date.now();
       await service.create(USER, {
+        groupId: GROUP_ID,
         title: 'Cup',
         maxTeams: 8,
         startDate: new Date(Date.now() + 10 * DAY).toISOString(),
@@ -105,7 +230,11 @@ describe('TournamentsService — totalDays, listing and history', () => {
     });
 
     it('leaves registrationCloseAt null without registerCloseDuration', async () => {
-      await service.create(USER, { title: 'Cup', maxTeams: 8 });
+      await service.create(USER, {
+        groupId: GROUP_ID,
+        title: 'Cup',
+        maxTeams: 8,
+      });
       expect(
         tournamentModel.create.mock.calls[0][0].registrationCloseAt,
       ).toBeNull();
@@ -114,6 +243,7 @@ describe('TournamentsService — totalDays, listing and history', () => {
     it('rejects registration closing after the start date', async () => {
       await expect(
         service.create(USER, {
+          groupId: GROUP_ID,
           title: 'Cup',
           maxTeams: 8,
           startDate: new Date(Date.now() + 2 * DAY).toISOString(),
@@ -126,6 +256,7 @@ describe('TournamentsService — totalDays, listing and history', () => {
     it('rejects registration closing after the tournament ends', async () => {
       await expect(
         service.create(USER, {
+          groupId: GROUP_ID,
           title: 'Cup',
           maxTeams: 8,
           totalDays: 2,

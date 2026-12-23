@@ -16,6 +16,7 @@ import { LocationsService } from '../locations/locations.service';
 import { EventsService } from '../events/events.service';
 import { FinanceService } from '../finance/finance.service';
 import { PhotosService } from '../photos/photos.service';
+import { VideosService } from '../videos/videos.service';
 import { SportTypesService } from '../sport-types/sport-types.service';
 import { plansDouble, sportTypesDouble } from '../events/events.test-providers';
 import { PlansService } from '../plans/plans.service';
@@ -49,6 +50,10 @@ describe('GroupsService', () => {
   // The group delete cascade removes the group's own photos.
   const photosService: any = {
     removeAllForTarget: jest.fn().mockResolvedValue({ photos: 0 }),
+  };
+  // ...and its video links.
+  const videosService: any = {
+    removeAllForGroup: jest.fn().mockResolvedValue({ videos: 0 }),
   };
 
   const GROUP_ID = new Types.ObjectId().toString();
@@ -118,6 +123,7 @@ describe('GroupsService', () => {
           useValue: { buildGroupFund: jest.fn().mockResolvedValue(null) },
         },
         { provide: PhotosService, useValue: photosService },
+        { provide: VideosService, useValue: videosService },
         { provide: SportTypesService, useValue: sportTypesDouble() },
         { provide: PlansService, useValue: plansDouble() },
         {
@@ -549,6 +555,7 @@ describe('GroupsService', () => {
         // The group's OWN photos. An event's photos go with the event, via
         // removeAllForGroup, so they are not double-counted here.
         photos: 0,
+        videos: 0,
       });
     });
 
@@ -561,6 +568,12 @@ describe('GroupsService', () => {
         'group',
         GROUP_ID,
       );
+    });
+
+    it("cascades the group's video links", async () => {
+      await service.remove(GROUP_ID, OWNER);
+
+      expect(videosService.removeAllForGroup).toHaveBeenCalledWith(GROUP_ID);
     });
 
     describe('tournaments are left alone', () => {
@@ -963,6 +976,50 @@ describe('GroupsService', () => {
       expect(res.userRole).toBe('member');
       expect(res.memberStatus).toBe('pending');
     });
+
+    describe('tournament flags', () => {
+      it('defaults to false for a group saved before the field existed', async () => {
+        groupModel.findById.mockReturnValue(q({ _id: GROUP_ID }));
+        memberModel.findOne.mockReturnValue(
+          q({ role: 'owner', status: 'approved' }),
+        );
+
+        const res: any = await service.findById(GROUP_ID, USER_ID);
+
+        expect(res.tournamentEnabled).toBe(false);
+        expect(res.canCreateTournament).toBe(false);
+      });
+
+      it('lets an approved owner/admin create once the group is approved', async () => {
+        groupModel.findById.mockReturnValue(
+          q({ _id: GROUP_ID, tournamentEnabled: true }),
+        );
+        memberModel.findOne.mockReturnValue(
+          q({ role: 'admin', status: 'approved' }),
+        );
+
+        const res: any = await service.findById(GROUP_ID, USER_ID);
+
+        expect(res.tournamentEnabled).toBe(true);
+        expect(res.canCreateTournament).toBe(true);
+      });
+
+      it('shows the flag but not the button to plain members and visitors', async () => {
+        groupModel.findById.mockReturnValue(
+          q({ _id: GROUP_ID, tournamentEnabled: true }),
+        );
+        memberModel.findOne.mockReturnValue(
+          q({ role: 'member', status: 'approved' }),
+        );
+
+        const member: any = await service.findById(GROUP_ID, USER_ID);
+        const anon: any = await service.findById(GROUP_ID);
+
+        expect(member.tournamentEnabled).toBe(true);
+        expect(member.canCreateTournament).toBe(false);
+        expect(anon.canCreateTournament).toBe(false);
+      });
+    });
   });
 
   describe('getQr', () => {
@@ -1362,7 +1419,6 @@ describe('GroupsService', () => {
       await service.create(USER_ID, { name: 'No Loc FC' });
       expect(locationsService.adoptPersonalLocations).not.toHaveBeenCalled();
     });
-
   });
 
   describe('listMembers', () => {

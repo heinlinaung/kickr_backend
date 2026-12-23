@@ -34,7 +34,7 @@ export const FINISHED_STATUSES: readonly TournamentStatus[] = [
 export const MIN_TOTAL_DAYS = 1;
 export const MAX_TOTAL_DAYS = 365;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The moment a tournament of `totalDays` days starting at `start` expires. */
 export function computeEndDate(start: Date, totalDays: number): Date {
@@ -171,11 +171,23 @@ export interface LeagueSettings {
   groupDraw: GroupDraw;
   separateSameClub: boolean;
   tiebreakers: Tiebreaker[];
+  /**
+   * Calendar days the league is played over (MIN_PLAY_DAYS–MAX_PLAY_DAYS).
+   * Matchdays are split across them in order; see `playDayOf`.
+   */
+  playDays: number;
 }
 
 export interface QualificationSettings {
   qualifyPerGroup: number;
+  /** Extra places for the best teams just below the cut, across groups. */
   bestOfRest: number;
+  /**
+   * The best teams ranked just below the cut also go through (the best
+   * third-placed teams when 2 qualify per group). On without `bestOfRest`,
+   * that many are taken as fill the bracket; see `fillBestOfRest`.
+   */
+  bestThirdPlaced: boolean;
   seeding: Seeding;
 }
 
@@ -191,6 +203,95 @@ export interface TournamentSettings {
   league?: LeagueSettings;
   qualification?: QualificationSettings;
   knockout?: KnockoutSettings;
+  /**
+   * Fields (football, futsal) or courts (racket sports and the rest) played
+   * on at the same time. Matches are spread over them; see `assignVenues`.
+   * Absent on tournaments created before venues existed: treat as 1.
+   */
+  venues?: number;
+  /**
+   * Set sports only (see `SET_SPORTS`): every match is best of 1 or 3, and
+   * scores are sets won. Absent for other sports; absent on an older set-sport
+   * tournament means `DEFAULT_BEST_OF`.
+   */
+  bestOf?: BestOf;
+}
+
+/** Bounds of `venues`. */
+export const MIN_VENUES = 1;
+export const MAX_VENUES = 20;
+
+/** What a tournament's venues are called, from its group's sport. */
+export const VENUE_TYPES = ['FIELD', 'COURT'] as const;
+export type VenueType = (typeof VENUE_TYPES)[number];
+
+/** Sports played on a field; every other sport is played on courts. */
+export const FIELD_SPORTS: readonly string[] = ['football', 'futsal'];
+
+export function venueTypeForSport(sportType?: string | null): VenueType {
+  return FIELD_SPORTS.includes(String(sportType ?? 'football').toLowerCase())
+    ? 'FIELD'
+    : 'COURT';
+}
+
+/**
+ * Sports played in sets or games (tennis, badminton, padel). They have no
+ * home and away and no draws: a match is best of 1 or best of 3, and a
+ * result is the sets (games) each side won. Playing each other twice in the
+ * league stays possible but is off by default; knockout ties are one match.
+ */
+export const SET_SPORTS: readonly string[] = ['tennis', 'badminton', 'padel'];
+
+export function isSetSport(sportType?: string | null): boolean {
+  return SET_SPORTS.includes(
+    String(sportType ?? '')
+      .trim()
+      .toLowerCase(),
+  );
+}
+
+/** `settings.bestOf` choices for set sports. */
+export const BEST_OF_OPTIONS = [1, 3] as const;
+export type BestOf = (typeof BEST_OF_OPTIONS)[number];
+export const DEFAULT_BEST_OF: BestOf = 1;
+
+/** Sets (games) a side needs to win a best-of-`bestOf` match: 1, or 2 of 3. */
+export function setsToWin(bestOf: number): number {
+  return Math.floor(bestOf / 2) + 1;
+}
+
+/** How one set (a badminton game) is won. */
+export interface SetRules {
+  raceTo: number;
+  winBy: 1 | 2;
+  /** No set goes past this: 30–29 in badminton, 7–6 in tennis and padel. */
+  cap: number;
+}
+
+/**
+ * Set rules per set sport in tournaments: points in badminton, games in
+ * tennis and padel. Social padel events (`src/racket`) race to points instead.
+ */
+const SET_RULES: Record<string, SetRules> = {
+  badminton: { raceTo: 21, winBy: 2, cap: 30 },
+  tennis: { raceTo: 6, winBy: 2, cap: 7 },
+  padel: { raceTo: 6, winBy: 2, cap: 7 },
+};
+
+/** The set rules of a set sport, null for every other sport. */
+export function setRulesFor(sportType?: string | null): SetRules | null {
+  return (
+    SET_RULES[
+      String(sportType ?? '')
+        .trim()
+        .toLowerCase()
+    ] ?? null
+  );
+}
+
+/** "Field 2", "Court 1". */
+export function venueName(type: VenueType, venue: number): string {
+  return `${type === 'FIELD' ? 'Field' : 'Court'} ${venue}`;
 }
 
 export const DEFAULT_LEAGUE: LeagueSettings = {
@@ -201,11 +302,17 @@ export const DEFAULT_LEAGUE: LeagueSettings = {
   groupDraw: 'RANDOM',
   separateSameClub: false,
   tiebreakers: [...TIEBREAKERS],
+  playDays: 1,
 };
+
+/** Bounds of `league.playDays`: the league is played in 1 to 3 days. */
+export const MIN_PLAY_DAYS = 1;
+export const MAX_PLAY_DAYS = 3;
 
 export const DEFAULT_QUALIFICATION: QualificationSettings = {
   qualifyPerGroup: 2,
   bestOfRest: 0,
+  bestThirdPlaced: false,
   seeding: 'CROSS_GROUP',
 };
 

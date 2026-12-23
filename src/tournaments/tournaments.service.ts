@@ -26,6 +26,7 @@ import { Group, GroupDocument } from '../groups/schemas/group.schema';
 import { CreateTournamentDto } from './dto/create-tournament.dto';
 import { RegisterTeamDto } from './dto/register-team.dto';
 import { TournamentPhasesService } from './tournament-phases.service';
+import { TournamentAccessService } from './tournament-access.service';
 import {
   TOURNAMENT_STATUSES,
   TournamentFormat,
@@ -35,7 +36,13 @@ import {
   historyTournamentFilter,
   isRegistrationOpen,
   registrationDeadlineFilter,
+  venueTypeForSport,
 } from './tournament.constants';
+import {
+  normalizeSettings,
+  playDaysOutsideTournament,
+  validateSettings,
+} from './tournament-engine';
 import type { TournamentStatus } from './tournament.constants';
 import { JoinTournamentByCodeDto } from './dto/join-by-code.dto';
 import { tournamentError } from './tournaments.errors';
@@ -60,31 +67,51 @@ export class TournamentsService {
     private groupModel: Model<GroupDocument>,
     private phasesService: TournamentPhasesService,
     private config: ConfigService,
+    private access: TournamentAccessService,
   ) {}
 
   async create(
     userId: string,
     dto: CreateTournamentDto,
   ): Promise<TournamentDocument> {
-    if (dto.groupId) {
-      const member = await this.memberModel.findOne({
-        groupId: new Types.ObjectId(dto.groupId),
-        userId: new Types.ObjectId(userId),
-        status: 'approved',
-        role: { $in: ['owner', 'admin'] },
-      });
-      if (!member)
-        throw new ForbiddenException(
-          'Only group owner or admin can create tournaments',
-        );
-    }
-    const { format, type, ...rest } = dto;
+    // Group owner/admin, and the group's tournament permission is approved.
+    const group = await this.access.assertCanCreate(dto.groupId, userId);
+    const {
+      format,
+      type,
+      league,
+      qualification,
+      knockout,
+      venues,
+      bestOf,
+      ...rest
+    } = dto;
+    const sportType = (group as { sportType?: string } | null)?.sportType;
+    // `type` is the pre-format field; LEAGUE / KNOCKOUT map one to one.
+    const chosen =
+      format ?? ((type?.toUpperCase() ?? 'KNOCKOUT') as TournamentFormat);
     const now = new Date();
     const startDate = dto.startDate ? new Date(dto.startDate) : undefined;
-    // Days count from the start date, or from now when none is set.
-    const endDate = dto.totalDays
-      ? computeEndDate(startDate ?? now, dto.totalDays)
-      : null;
+    if (dto.endDate && dto.totalDays) {
+      throw tournamentError(
+        'INVALID_REQUEST',
+        'Send either endDate or totalDays, not both',
+      );
+    }
+    // An explicit end date, or days counted from the start date (or now).
+    const endDate = dto.endDate
+      ? new Date(dto.endDate)
+      : dto.totalDays
+        ? computeEndDate(startDate ?? now, dto.totalDays)
+        : null;
+    if (dto.endDate && endDate! <= (startDate ?? now)) {
+      throw tournamentError(
+        'INVALID_REQUEST',
+        startDate
+          ? 'End date must be after the start date'
+          : 'End date must be in the future',
+      );
+    }
     // Registration opens on creation, so its days count from now.
     const registrationCloseAt = dto.registerCloseDuration
       ? computeRegistrationCloseAt(now, dto.registerCloseDuration)
@@ -101,18 +128,31 @@ export class TournamentsService {
         'Registration must close on or before the tournament ends',
       );
     }
+    // Format settings sent with create are checked against the planned field.
+    const settings = normalizeSettings(
+      chosen,
+      { league, qualification, knockout, venues, bestOf },
+      dto.maxTeams,
+      sportType,
+    );
+    const invalid =
+      validateSettings(chosen, settings, dto.maxTeams) ??
+      playDaysOutsideTournament(
+        { startDate: startDate ?? now, endDate },
+        settings.league?.playDays,
+      );
+    if (invalid) throw tournamentError('INVALID_FORMAT_SETTINGS', invalid);
     const tournament = await this.tournamentModel.create({
       ...rest,
+      sportType: sportType ?? null,
+      venueType: venueTypeForSport(sportType),
       startDate,
       endDate,
       registrationCloseAt,
-      groupId: dto.groupId ? new Types.ObjectId(dto.groupId) : null,
+      groupId: new Types.ObjectId(dto.groupId),
       createdBy: new Types.ObjectId(userId),
     });
-    // `type` is the pre-format field; LEAGUE / KNOCKOUT map one to one.
-    const chosen =
-      format ?? ((type?.toUpperCase() ?? 'KNOCKOUT') as TournamentFormat);
-    await this.phasesService.initFormat(tournament, chosen);
+    await this.phasesService.initFormat(tournament, chosen, settings);
     return tournament;
   }
 
@@ -155,6 +195,82 @@ export class TournamentsService {
       status,
       { endDate: -1, updatedAt: -1 },
     );
+  }
+
+  /**
+   * The home screen's tournaments for one user: running tournaments they
+   * organize, play in (captain or player of a team not withdrawn or rejected),
+   * or that belong to a group they are an approved member of. Newest first.
+   *
+   * Each row carries `createdByMe` and `myTeam` (`{ _id, name, isCaptain }`
+   * or null) so the client can label it without another request.
+   */
+  async listForHome(userId: string, status?: string, limit = 20) {
+    if (!Types.ObjectId.isValid(userId)) {
+      throw new BadRequestException('Invalid user id');
+    }
+    const uid = new Types.ObjectId(userId);
+    const take = Math.min(Math.max(Math.trunc(limit) || 20, 1), 50);
+
+    const filter: Record<string, unknown> = {};
+    if (status !== undefined) {
+      if (!TOURNAMENT_STATUSES.includes(status as TournamentStatus)) {
+        throw new BadRequestException(`Unknown status '${status}'`);
+      }
+      filter.status = status;
+    }
+
+    const [myTeams, memberships] = await Promise.all([
+      this.teamModel
+        .find({
+          $or: [{ captainId: uid }, { players: uid }],
+          status: { $nin: ['WITHDRAWN', 'REJECTED'] },
+        })
+        .select('_id tournamentId name captainId')
+        .lean(),
+      this.memberModel
+        .find({ userId: uid, status: 'approved' })
+        .select('groupId')
+        .lean(),
+    ]);
+
+    const teamByTournament = new Map<string, (typeof myTeams)[number]>();
+    for (const t of myTeams) {
+      const key = t.tournamentId.toString();
+      // Prefer the team the user captains when they appear in more than one.
+      if (!teamByTournament.has(key) || t.captainId?.equals(uid)) {
+        teamByTournament.set(key, t);
+      }
+    }
+
+    const reach: Record<string, unknown>[] = [{ createdBy: uid }];
+    if (myTeams.length) {
+      reach.push({ _id: { $in: myTeams.map((t) => t.tournamentId) } });
+    }
+    if (memberships.length) {
+      reach.push({ groupId: { $in: memberships.map((m) => m.groupId) } });
+    }
+
+    const tournaments = await this.tournamentModel
+      .find({ $and: [filter, activeTournamentFilter(), { $or: reach }] })
+      .sort({ createdAt: -1 })
+      .limit(take)
+      .lean();
+
+    return tournaments.map((t) => {
+      const team = teamByTournament.get(t._id.toString());
+      return {
+        ...t,
+        createdByMe: t.createdBy?.toString() === userId,
+        myTeam: team
+          ? {
+              _id: team._id,
+              name: team.name,
+              isCaptain: !!team.captainId?.equals(uid),
+            }
+          : null,
+      };
+    });
   }
 
   /**

@@ -38,7 +38,11 @@ export class PublicGroupsController {
       "`hasTournament` / `tournamentCount` count the group's active " +
       'tournaments (any status but `COMPLETED` or `CANCELLED`), so the ' +
       'client can show a Tournaments entry without another call. List them ' +
-      'with `GET /tournaments/group/{groupId}`.',
+      'with `GET /tournaments/group/{groupId}`.\n\n' +
+      '`tournamentEnabled` is true once a superadmin has approved the ' +
+      "group's tournament permission request. `canCreateTournament` adds " +
+      'the caller: true only when the group is enabled AND the caller is an ' +
+      'approved owner/admin. Use it to show the "Create tournament" button.',
   })
   @ApiResponse({
     status: 200,
@@ -51,6 +55,8 @@ export class PublicGroupsController {
           fund: null,
           hasTournament: true,
           tournamentCount: 2,
+          tournamentEnabled: true,
+          canCreateTournament: true,
           userRole: 'admin',
           memberStatus: 'approved',
           isCashier: false,

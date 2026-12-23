@@ -40,6 +40,7 @@ import {
 } from '../locations/schemas/location.schema';
 import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
+import { UpdatePlayersDurationDto } from './dto/update-players-duration.dto';
 import { GenerateTeamsDto } from './dto/generate-teams.dto';
 import { GenerateMatchesDto } from './dto/generate-matches.dto';
 import { AssignTeamPlayersDto } from './dto/assign-team-players.dto';
@@ -53,6 +54,12 @@ import { awardError } from '../awards/awards.errors';
 import { CancelEventDto } from './dto/cancel-event.dto';
 import { ListPlayersQueryDto, PlayerFlag } from './dto/list-players-query.dto';
 import { CreateEventTemplateDto } from './dto/create-event-template.dto';
+import {
+  chargeablePlayerFilter,
+  checkInOpen,
+  selfCheckInOpen,
+  usesCheckIn,
+} from './check-in';
 import { LocationsService } from '../locations/locations.service';
 import {
   SportTypesService,
@@ -1181,6 +1188,14 @@ export class EventsService {
     // "am I in?", so a group owner who never joined still showed `owner` with
     // no way to tell they were not playing.
     let joinedByMe = false;
+    let waitlistPosition: number | null = null;
+    const waitlistCount = await this.playerModel.countDocuments({
+      eventId: event._id,
+      status: 'waitlisted',
+    });
+    if (userId && waitlistCount > 0) {
+      waitlistPosition = await this.waitlistPosition(event._id, userId);
+    }
     if (userId) {
       const [liked, player] = await Promise.all([
         this.likeModel.exists({
@@ -1226,6 +1241,11 @@ export class EventsService {
       standings: computeStandings(matches, teamNames),
       likedByMe,
       joinedByMe,
+      // Waitlist (2026-12-11): queue length, and the caller's 1-based place
+      // in it (null when not waiting).
+      waitlistCount,
+      waitlistedByMe: waitlistPosition !== null,
+      waitlistPosition,
       // Whether the caller is the parent group's cashier, so the client can
       // show payment-review controls without calling the groups API.
       isCashier,
@@ -1250,6 +1270,8 @@ export class EventsService {
     });
     if (existing && existing.status === 'joined')
       throw new ConflictException('Already joined');
+    if (existing && existing.status === 'waitlisted')
+      throw new ConflictException('Already on the waitlist');
 
     // Atomic capacity check: only increment while registration is open and
     // there is room. Unchanged from the pre-lifecycle version except that the
@@ -1267,17 +1289,27 @@ export class EventsService {
     if (!updatedEvent) {
       const event = await this.eventModel.findById(eventId).lean();
       if (!event) throw new NotFoundException('Event not found');
-      throw new BadRequestException(
-        !canJoin(event.status)
-          ? 'Event is not open for joining'
-          : 'Event is full',
-      );
+      if (!canJoin(event.status)) {
+        throw new BadRequestException('Event is not open for joining');
+      }
+      // Full, with a real cap: queue the caller instead of refusing them.
+      // (A null cap cannot be "full" by intent — the $expr just cannot
+      // compare against null — so that stays the old error.)
+      if (event.maxPlayers == null) {
+        throw new BadRequestException('Event is full');
+      }
+      return this.addToWaitlist(eventId, userId, existing);
     }
 
     // Create or reactivate player record
     if (existing && existing.status === 'cancelled') {
       existing.status = 'joined';
       existing.joinedAt = new Date();
+      // A rejoin is a fresh registration: an arrival recorded before they
+      // left must not carry over, or they would be charged as present
+      // without scanning in again.
+      existing.checkInTime = null;
+      existing.checkedInBy = null;
       await existing.save();
     } else {
       await this.playerModel.create({
@@ -1294,7 +1326,7 @@ export class EventsService {
   }
 
   async leave(eventId: string, userId: string) {
-    // Gate on the lifecycle BEFORE touching the player row: once teams are
+    // Gate on the lifecycle BEFORE cancelling a roster row: once teams are
     // being assigned, a silent departure would leave the fixtures wrong.
     const event = await this.eventModel.findById(eventId).lean();
     if (!event) throw new NotFoundException('Event not found');
@@ -1303,17 +1335,28 @@ export class EventsService {
         "A challenge event's roster is assigned by the group admins — ask your admin to unassign you",
       );
     }
+
+    // One lookup for both kinds of membership. Leaving the WAITLIST is always
+    // allowed — it holds no spot, so nothing downstream (teams, fixtures)
+    // depends on it. Leaving the ROSTER is gated on the lifecycle.
+    const player = await this.playerModel.findOne({
+      eventId: new Types.ObjectId(eventId),
+      userId: new Types.ObjectId(userId),
+      status: { $in: ['joined', 'waitlisted'] },
+    });
+    if (player?.status === 'waitlisted') {
+      player.status = 'cancelled';
+      player.waitlistedAt = null;
+      await player.save();
+      return { message: 'Left the waitlist', guestsRemoved: 0 };
+    }
+
     if (!canLeave(event.status)) {
       throw new BadRequestException(
         'Registration has closed for this event; ask the organizer to reopen it',
       );
     }
 
-    const player = await this.playerModel.findOne({
-      eventId: new Types.ObjectId(eventId),
-      userId: new Types.ObjectId(userId),
-      status: 'joined',
-    });
     if (!player) throw new NotFoundException('You have not joined this event');
 
     player.status = 'cancelled';
@@ -1328,6 +1371,9 @@ export class EventsService {
 
     // A guest is somebody's plus-one, so they go when their sponsor goes.
     const guestsRemoved = await this.cascadeGuestsOfSponsor(eventId, userId);
+
+    // The freed spot(s) go to the head of the waitlist.
+    await this.promoteFromWaitlist(eventId);
 
     return {
       message: 'Left event successfully',
@@ -1434,6 +1480,7 @@ export class EventsService {
       { _id: new Types.ObjectId(eventId), joinedCount: { $gt: 0 } },
       { $inc: { joinedCount: -1 } },
     );
+    await this.promoteFromWaitlist(eventId);
 
     return { message: 'Anonymous player removed' };
   }
@@ -1492,8 +1539,130 @@ export class EventsService {
       eventId,
       targetUserId,
     );
+    await this.promoteFromWaitlist(eventId);
 
     return { message: 'Player removed from event', guestsRemoved };
+  }
+
+  // --- Check-in & attendance (see ./check-in.ts) --------------------------
+
+  /** The event, 404 if missing, 400 unless it uses check-in. */
+  private async loadCheckInEvent(eventId: string) {
+    if (!Types.ObjectId.isValid(eventId)) {
+      throw new BadRequestException('Invalid event id');
+    }
+    const event = await this.eventModel
+      .findById(eventId)
+      .select('type status date checkInEnabled')
+      .lean();
+    if (!event) throw new NotFoundException('Event not found');
+    if (!usesCheckIn(event)) {
+      throw new BadRequestException('Check-in is not enabled for this event');
+    }
+    return event;
+  }
+
+  /** The roster row as returned by `GET /events/:id/players`. */
+  private checkInView(row: {
+    _id: unknown;
+    userId?: unknown;
+    type?: string;
+    guestName?: string;
+    checkInTime?: Date | null;
+    checkedInBy?: unknown;
+  }) {
+    return {
+      playerId: String(row._id),
+      userId: row.userId ? String(row.userId) : null,
+      type: row.type ?? 'registered',
+      guestName: row.guestName ?? null,
+      checkedIn: !!row.checkInTime,
+      checkInTime: row.checkInTime ?? null,
+      checkedInBy: row.checkedInBy ? String(row.checkedInBy) : null,
+    };
+  }
+
+  /**
+   * `POST /events/:id/check-in` — the caller scanned the venue QR. Only a
+   * player on the roster, only while self check-in is open (two hours before
+   * kick-off until the match ends). Idempotent: checking in twice keeps the
+   * first time.
+   */
+  async checkInSelf(eventId: string, userId: string) {
+    const event = await this.loadCheckInEvent(eventId);
+    if (!selfCheckInOpen(event)) {
+      throw new BadRequestException(
+        event.status === 'join'
+          ? 'Check-in opens 2 hours before kick-off'
+          : 'Check-in is closed for this event',
+      );
+    }
+
+    const player = await this.playerModel.findOne({
+      eventId: new Types.ObjectId(eventId),
+      userId: new Types.ObjectId(userId),
+      status: 'joined',
+      approval: PLAYABLE_APPROVAL,
+    });
+    if (!player) {
+      throw new ForbiddenException('You have not joined this event');
+    }
+
+    if (!player.checkInTime) {
+      player.checkInTime = new Date();
+      player.checkedInBy = new Types.ObjectId(userId);
+      await player.save();
+    }
+    return this.checkInView(player.toObject());
+  }
+
+  /**
+   * `PUT|DELETE /events/:id/players/:playerId/check-in` — the organizer ticks
+   * or unticks a player. `playerId` is the player's USER id, or the roster
+   * row id for a guest / anonymous player (who has no user). Allowed while
+   * check-in is open, including `after_match` so the list can be corrected
+   * before anyone is charged.
+   */
+  async setPlayerCheckIn(
+    eventId: string,
+    requesterId: string,
+    playerId: string,
+    checkedIn: boolean,
+  ) {
+    await this.assertOrganizer(eventId, requesterId);
+    const event = await this.loadCheckInEvent(eventId);
+    if (!checkInOpen(event)) {
+      throw new BadRequestException(
+        event.status === 'join'
+          ? 'Check-in opens 2 hours before kick-off'
+          : 'Check-in is closed for this event',
+      );
+    }
+    if (!Types.ObjectId.isValid(playerId)) {
+      throw new BadRequestException('Invalid player id');
+    }
+
+    const pid = new Types.ObjectId(playerId);
+    const player = await this.playerModel.findOne({
+      eventId: new Types.ObjectId(eventId),
+      status: 'joined',
+      approval: PLAYABLE_APPROVAL,
+      $or: [{ userId: pid }, { _id: pid }],
+    });
+    if (!player) {
+      throw new NotFoundException('That player is not on this event');
+    }
+
+    if (checkedIn && !player.checkInTime) {
+      player.checkInTime = new Date();
+      player.checkedInBy = new Types.ObjectId(requesterId);
+      await player.save();
+    } else if (!checkedIn && player.checkInTime) {
+      player.checkInTime = null;
+      player.checkedInBy = null;
+      await player.save();
+    }
+    return this.checkInView(player.toObject());
   }
 
   /**
@@ -1555,6 +1724,9 @@ export class EventsService {
     }
     await event.save();
     if (revertedChallenge) await this.ensureChallengeTeamsSafely(event);
+    // Reopening registration (preparation -> join) may expose free spots
+    // that freed up while registration was closed.
+    if (to === 'join') await this.promoteFromWaitlist(event._id);
 
     // Every lifecycle move is announced to the people actually playing. The
     // message depends on direction as well as target: a revert out of
@@ -1795,6 +1967,7 @@ export class EventsService {
       'additionalPrice',
       'takeAdditionalPrice',
       'isAllowExtraPlayer',
+      'checkInEnabled',
     ] as const;
     for (const key of EDITABLE) {
       if (dto[key] !== undefined) (event as any)[key] = dto[key];
@@ -1811,7 +1984,51 @@ export class EventsService {
       event.locationId = locationId ? new Types.ObjectId(locationId) : null;
     }
     await event.save();
+    // A raised cap opens spots: fill them from the waitlist. A no-op when the
+    // cap did not change or the event is still full.
+    if (dto.maxPlayers !== undefined) {
+      const promoted = await this.promoteFromWaitlist(event._id);
+      if (promoted.length) {
+        const fresh = await this.eventModel.findById(event._id);
+        if (fresh) return fresh.toJSON();
+      }
+    }
     return event.toJSON();
+  }
+
+  /**
+   * Shortcut for PATCH /events/:id/players-duration: change only the player
+   * cap and/or the event duration. Runs through `update` so the
+   * organizer guard, the "not once done" rule and waitlist promotion stay
+   * in one place.
+   *
+   * Stricter than the generic PATCH in one way: the cap cannot drop below
+   * the players already joined, which would leave the event over capacity.
+   */
+  async updatePlayersAndDuration(
+    eventId: string,
+    userId: string,
+    dto: UpdatePlayersDurationDto,
+  ) {
+    const { maxPlayers, duration } = dto;
+    if (maxPlayers === undefined && duration === undefined) {
+      throw new BadRequestException(
+        'Send at least one of maxPlayers or duration',
+      );
+    }
+
+    if (maxPlayers !== undefined) {
+      const event = await this.assertOrganizer(eventId, userId);
+      const joined = event.joinedCount ?? 0;
+      if (maxPlayers < joined) {
+        throw new BadRequestException(
+          `maxPlayers (${maxPlayers}) cannot be lower than the ` +
+            `${joined} players already joined`,
+        );
+      }
+    }
+
+    return this.update(eventId, userId, { maxPlayers, duration });
   }
 
   /**
@@ -3553,6 +3770,7 @@ export class EventsService {
         { _id: guest.eventId, joinedCount: { $gt: 0 } },
         { $inc: { joinedCount: -1 } },
       );
+      await this.promoteFromWaitlist(guest.eventId);
     }
 
     return guest.toJSON();
@@ -3585,6 +3803,7 @@ export class EventsService {
     }
 
     await this.cancelGuestRows([guest]);
+    await this.promoteFromWaitlist(eventId);
     return { message: 'Guest removed' };
   }
 
@@ -3671,7 +3890,7 @@ export class EventsService {
     const event = await this.eventModel
       .findById(eventId)
       .select(
-        '_id groupId createdBy price additionalPrice takeAdditionalPrice updatedPrice',
+        '_id groupId createdBy price additionalPrice takeAdditionalPrice updatedPrice type checkInEnabled',
       )
       .lean();
     if (!event) throw new NotFoundException('Event not found');
@@ -3691,6 +3910,9 @@ export class EventsService {
           eventId: event._id,
           status: 'joined',
           userId: { $exists: true, $ne: null },
+          // With check-in on, a no-show owes nothing. A no-show who already
+          // paid still appears through their payment row below.
+          ...chargeablePlayerFilter(event),
           ...own,
         })
         .select('userId')
@@ -3835,7 +4057,7 @@ export class EventsService {
     const event = await this.eventModel
       .findById(eventId)
       .select(
-        'title groupId createdBy price additionalPrice takeAdditionalPrice updatedPrice',
+        'title groupId createdBy price additionalPrice takeAdditionalPrice updatedPrice type checkInEnabled',
       )
       .lean();
     if (!event) throw new NotFoundException('Event not found');
@@ -3849,6 +4071,11 @@ export class EventsService {
     if (!player) {
       throw new BadRequestException(
         'Only players who joined this event can submit a payment',
+      );
+    }
+    if (usesCheckIn(event) && !player.checkInTime) {
+      throw new BadRequestException(
+        'You did not check in to this event, so you are not charged',
       );
     }
 
@@ -5556,6 +5783,183 @@ export class EventsService {
    * pre-existing event. `anonymous` joined the exclusion with the guests —
    * same reason, no `userId` to dereference.
    */
+  // --- Waitlist -------------------------------------------------------------
+
+  /**
+   * Puts a registered user on a full event's waitlist (or reactivates their
+   * cancelled row as waitlisted). FIFO by `waitlistedAt`.
+   *
+   * Right after queueing, tries a promotion: a spot may have freed between the
+   * failed capacity guard in `join` and this write, and with nobody queued at
+   * that moment the leaver's promotion would have found no one — leaving a
+   * free spot AND a waiting user. Re-running promotion closes that gap.
+   */
+  private async addToWaitlist(
+    eventId: string,
+    userId: string,
+    existing: EventPlayerDocument | null,
+  ) {
+    const now = new Date();
+    if (existing) {
+      // Only a cancelled row reaches here (joined/waitlisted are rejected
+      // earlier, invited only exists on challenges).
+      existing.status = 'waitlisted';
+      existing.waitlistedAt = now;
+      existing.team = null;
+      // Same as a rejoin: no stale arrival survives into the new spot.
+      existing.checkInTime = null;
+      existing.checkedInBy = null;
+      await existing.save();
+    } else {
+      await this.playerModel.create({
+        eventId: new Types.ObjectId(eventId),
+        userId: new Types.ObjectId(userId),
+        status: 'waitlisted',
+        waitlistedAt: now,
+      });
+    }
+
+    const promoted = await this.promoteFromWaitlist(eventId);
+    if (promoted.includes(userId)) {
+      return { message: 'Joined event successfully', waitlisted: false };
+    }
+
+    const position = await this.waitlistPosition(eventId, userId);
+    return {
+      message: 'Event is full — you have been added to the waitlist',
+      waitlisted: true,
+      waitlistPosition: position,
+    };
+  }
+
+  /**
+   * Fills every free spot from the head of the waitlist and notifies each
+   * promoted user. Returns the promoted user ids.
+   *
+   * Seat first, then person: the capacity guard ($expr) is claimed atomically
+   * on the event, THEN the oldest waitlisted row is popped atomically. If the
+   * queue turns out empty, the claimed seat is handed back. Doing it the other
+   * way round could promote someone into a seat that a concurrent join took.
+   *
+   * Only while registration is open (`join`) and never on challenge events,
+   * whose rosters are curated. Never throws — promotion is a side effect of
+   * the request that freed the spot, which must not fail because of it.
+   */
+  private async promoteFromWaitlist(
+    eventId: string | Types.ObjectId,
+  ): Promise<string[]> {
+    const id = new Types.ObjectId(String(eventId));
+    const promoted: string[] = [];
+    let title = '';
+
+    try {
+      // Bounded: one iteration per free seat; the cap is just a safety net.
+      for (let i = 0; i < 500; i++) {
+        const claimed = await this.eventModel.findOneAndUpdate(
+          {
+            _id: id,
+            status: 'join',
+            type: { $ne: 'challenge' },
+            $expr: { $lt: ['$joinedCount', '$maxPlayers'] },
+          },
+          { $inc: { joinedCount: 1 } },
+          { new: true },
+        );
+        if (!claimed) break;
+
+        const row = await this.playerModel.findOneAndUpdate(
+          { eventId: id, status: 'waitlisted' },
+          { $set: { status: 'joined', joinedAt: new Date() } },
+          { sort: { waitlistedAt: 1, _id: 1 }, new: true },
+        );
+        if (!row) {
+          // Nobody waiting: give the seat back.
+          await this.eventModel.updateOne(
+            { _id: id, joinedCount: { $gt: 0 } },
+            { $inc: { joinedCount: -1 } },
+          );
+          break;
+        }
+        title = claimed.title;
+        if (row.userId) promoted.push(String(row.userId));
+      }
+    } catch (err) {
+      this.logger.error(`Waitlist promotion failed for ${id}: ${err}`);
+    }
+
+    if (promoted.length) {
+      try {
+        await this.notificationsService.notifyUsers(promoted, {
+          title: `You're in! A spot opened up`,
+          body: `A spot opened in ${title} and you've been moved from the waitlist onto the roster.`,
+          type: 'event',
+          refId: String(id),
+        });
+      } catch (err) {
+        this.logger.error(`Waitlist promotion notification failed: ${err}`);
+      }
+    }
+    return promoted;
+  }
+
+  /** 1-based queue position of a user, or null when they are not waiting. */
+  private async waitlistPosition(
+    eventId: string | Types.ObjectId,
+    userId: string,
+  ): Promise<number | null> {
+    const eid = new Types.ObjectId(String(eventId));
+    const mine = await this.playerModel
+      .findOne({
+        eventId: eid,
+        userId: new Types.ObjectId(userId),
+        status: 'waitlisted',
+      })
+      .select('waitlistedAt')
+      .lean();
+    if (!mine) return null;
+    const ahead = await this.playerModel.countDocuments({
+      eventId: eid,
+      status: 'waitlisted',
+      $or: [
+        { waitlistedAt: { $lt: mine.waitlistedAt } },
+        { waitlistedAt: mine.waitlistedAt, _id: { $lt: mine._id } },
+      ],
+    });
+    return ahead + 1;
+  }
+
+  /**
+   * `GET /events/:id/waitlist` — the queue in order, with user names, plus
+   * the caller's own position.
+   */
+  async getWaitlist(eventId: string, userId: string) {
+    if (!Types.ObjectId.isValid(eventId)) {
+      throw new NotFoundException('Event not found');
+    }
+    const exists = await this.eventModel.exists({ _id: eventId });
+    if (!exists) throw new NotFoundException('Event not found');
+
+    const rows = await this.playerModel
+      .find({ eventId: new Types.ObjectId(eventId), status: 'waitlisted' })
+      .sort({ waitlistedAt: 1, _id: 1 })
+      .populate('userId', 'name profileImage')
+      .lean();
+
+    const items = rows.map((row, i) => ({
+      position: i + 1,
+      waitlistedAt: row.waitlistedAt,
+      user: row.userId,
+    }));
+    const mineIdx = rows.findIndex(
+      (row: any) => String(row.userId?._id ?? row.userId) === userId,
+    );
+    return {
+      count: items.length,
+      myPosition: mineIdx === -1 ? null : mineIdx + 1,
+      items,
+    };
+  }
+
   private async joinedPlayerIds(eventId: string): Promise<string[]> {
     const players = await this.playerModel
       .find({

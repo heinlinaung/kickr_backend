@@ -105,6 +105,19 @@ describe('CreateGroupDto', () => {
       }),
     ).toContain('sportType');
   });
+
+  // sporttypes.value is stored trimmed and lowercased and assertValid compares
+  // exactly, so 'Padel ' must reach the service as 'padel'.
+  it('trims and lowercases sportType', async () => {
+    const created: any = await run(CreateGroupDto, {
+      name: 'Bangkok Padel',
+      sportType: '  Padel ',
+    });
+    expect(created.sportType).toBe('padel');
+
+    const updated: any = await run(UpdateGroupDto, { sportType: 'PADEL' });
+    expect(updated.sportType).toBe('padel');
+  });
 });
 
 describe('UpdateGroupDto', () => {

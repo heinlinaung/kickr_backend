@@ -5,6 +5,7 @@ import { HttpException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import { TournamentsService } from './tournaments.service';
 import { TournamentPhasesService } from './tournament-phases.service';
+import { TournamentAccessService } from './tournament-access.service';
 import { Tournament } from './schemas/tournament.schema';
 import { TournamentTeam } from './schemas/tournament-team.schema';
 import { TournamentMatch } from './schemas/tournament-match.schema';
@@ -57,6 +58,7 @@ describe('TournamentsService — QR / share link', () => {
         { provide: getModelToken(GroupMember.name), useValue: {} },
         { provide: getModelToken(Group.name), useValue: groupModel },
         { provide: TournamentPhasesService, useValue: {} },
+        { provide: TournamentAccessService, useValue: {} },
         {
           provide: ConfigService,
           useValue: { get: () => 'https://kickr.app' },

@@ -308,6 +308,8 @@ describe('EventsService — group rules on detail & ?region= filter', () => {
     Object.assign(eventModel, { find: jest.fn(), findById: jest.fn() });
     Object.assign(groupModel, { find: jest.fn(), findById: jest.fn() });
     playerModel.exists = jest.fn().mockResolvedValue(null);
+    // Detail reports the waitlist length; nobody is waiting by default.
+    playerModel.countDocuments = jest.fn().mockResolvedValue(0);
     // list() resolves the caller's roster first, so it can widen visibility to
     // the events they joined.
     playerModel.find = jest.fn().mockReturnValue(q([]));

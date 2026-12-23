@@ -20,6 +20,7 @@ import { ShuffleModule } from './shuffle/shuffle.module';
 import { AdminModule } from './admin/admin.module';
 import { GlobalFootballTeamsModule } from './global-football-teams/global-football-teams.module';
 import { PhotosModule } from './photos/photos.module';
+import { VideosModule } from './videos/videos.module';
 import { SportTypesModule } from './sport-types/sport-types.module';
 import { RatingsModule } from './ratings/ratings.module';
 import { FormationsModule } from './formations/formations.module';
@@ -32,6 +33,7 @@ import { FriendsModule } from './friends/friends.module';
 import { HealthModule } from './health/health.module';
 import { RacketModule } from './racket/racket.module';
 import { BasketballModule } from './basketball/basketball.module';
+import { PrepaidModule } from './prepaid/prepaid.module';
 
 @Module({
   imports: [
@@ -81,6 +83,7 @@ import { BasketballModule } from './basketball/basketball.module';
     AdminModule,
     GlobalFootballTeamsModule,
     PhotosModule,
+    VideosModule,
     SportTypesModule,
     RatingsModule,
     FormationsModule,
@@ -95,6 +98,8 @@ import { BasketballModule } from './basketball/basketball.module';
     RacketModule,
     // Basketball pickup games: /events/:id/basketball/*
     BasketballModule,
+    // Prepaid top-up: /groups/:groupId/prepaid/*
+    PrepaidModule,
   ],
   providers: [
     // Removed with ThrottlerModule above. It CANNOT be left registered on its

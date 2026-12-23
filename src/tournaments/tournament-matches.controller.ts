@@ -18,7 +18,11 @@ export class TournamentMatchesController {
     description:
       'Records (or edits) the score of a league or knockout match. Organizer only (`403 NOT_ORGANIZER`).\n\n' +
       '**Body**\n' +
-      '- `homeGoals` / `awayGoals`: required unless `forfeit` is set.\n' +
+      '- `homeGoals` / `awayGoals`: required unless `forfeit` or `sets` is given.\n' +
+      '- `sets`: tennis, badminton and padel only. The score of each set in play order, ' +
+      '`[{ home, away }]`; sets won (`homeGoals` / `awayGoals`) are worked out from it, and must match ' +
+      'if sent too. Badminton: first to 21, win by 2, max 30. Tennis and padel: first to 6 games, ' +
+      'win by 2, max 7. An impossible score gives `INVALID_REQUEST`.\n' +
       '- `penalties`: knockout only, and only when the (aggregate) score is level.\n' +
       '- `cards`: yellow / red per side; feeds the `FAIR_PLAY` tiebreaker (yellow = 1, red = 3, fewer is better).\n' +
       '- `forfeit`: `HOME` or `AWAY`, the side that forfeited or did not show. Recorded as 3–0 for the ' +

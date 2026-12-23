@@ -152,6 +152,25 @@ export class Group {
     qrCodeUrl: string | null;
     qrCodeFileId: string | null;
   } | null;
+
+  /**
+   * Whether the group may run tournaments. A group owner or admin asks for it
+   * (`POST /groups/:groupId/tournament-permission`); only a superadmin turns
+   * it on (approving the request) or off (revoking). While on, every approved
+   * owner/admin of the group can create and manage the group's tournaments;
+   * while off, nobody can, and its existing tournaments are read-only.
+   *
+   * No group DTO accepts it, so no client can set it on itself.
+   */
+  @Prop({ default: false })
+  tournamentEnabled: boolean;
+
+  /** When `tournamentEnabled` last changed, and which superadmin changed it. */
+  @Prop({ type: Date, default: null })
+  tournamentEnabledAt: Date | null;
+
+  @Prop({ type: Types.ObjectId, ref: 'User', default: null })
+  tournamentEnabledBy: Types.ObjectId | null;
 }
 
 export const GroupSchema = SchemaFactory.createForClass(Group);

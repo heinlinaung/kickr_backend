@@ -562,8 +562,13 @@ describe('EventsService — lifecycle', () => {
         await expect(service.leave(EVENT_ID, STRANGER)).rejects.toBeInstanceOf(
           BadRequestException,
         );
-        // the player row must not be touched when the gate rejects
-        expect(playerModel.findOne).not.toHaveBeenCalled();
+        // The lookup happens (a WAITLISTED row may always leave), but a
+        // roster row is never touched when the gate rejects.
+        expect(playerModel.findOne).toHaveBeenCalledWith(
+          expect.objectContaining({
+            status: { $in: ['joined', 'waitlisted'] },
+          }),
+        );
       },
     );
 

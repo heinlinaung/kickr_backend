@@ -174,6 +174,9 @@ export class TournamentPhasesController {
       '(`DOUBLE`), per `league.roundRobin`.\n' +
       '- Matches get a `matchday` and a global `sequence`, ordered so no team plays twice in a row when ' +
       'avoidable.\n' +
+      '- Matchdays are split over `league.playDays` days (1–3) in order; each match gets `playDay`, ' +
+      'and `kickoffAt` (`startDate` + day − 1) when the tournament has a `startDate`. A match is ' +
+      'never moved to an earlier day to avoid back-to-back games.\n' +
       '- Regenerating replaces all existing league fixtures.\n\n' +
       'Returns the list of league matches in play order. Start the league with `POST phases/league/start`.',
   })
@@ -315,7 +318,7 @@ export class TournamentPhasesController {
       '- `rounds`: in order (e.g. Round of 16, Quarter-final, Semi-final, Final), each `{ id, name, matches }`.\n' +
       '- `thirdPlace`: the third-place match, or null.\n\n' +
       'Each match: `id`, `slot`, `home` / `away` (`{ teamId, name, withdrawn, seed }` or null while still ' +
-      'to be decided; a bye shows as `away: { bye: true }`), `score` (`{ home, away, penalties?, forfeit? }` ' +
+      'to be decided; a bye shows as `away: { bye: true }`), `score` (`{ home, away, sets?, penalties?, forfeit? }` ' +
       'or null), `status`, `winnerTeamId` and `winnerTo` (`<matchId>.home|away`, where the winner goes ' +
       "next). Two-legged ties add `legs` with each leg's score, and `score` is the aggregate from the " +
       "leg-1 home team's side. Use the match / leg `id` with `PATCH /matches/{matchId}/result`.\n\n" +

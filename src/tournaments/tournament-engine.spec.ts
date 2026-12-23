@@ -1,16 +1,20 @@
 import {
+  assignVenues,
   bracketOrder,
+  fillBestOfRest,
   computeStandings,
   formatPreview,
   groupSizes,
   normalizeSettings,
   orderForRest,
+  playDayOf,
   qualify,
   randomDraw,
   rankAcrossGroups,
   ResultLine,
   roundName,
   roundRobin,
+  scheduleByDay,
   seedBracket,
   seededDraw,
   suggestSetups,
@@ -73,13 +77,106 @@ describe('tournament engine', () => {
 
   describe('settings', () => {
     it('omits league for KNOCKOUT and qualification/knockout for LEAGUE', () => {
-      expect(Object.keys(normalizeSettings('KNOCKOUT'))).toEqual(['knockout']);
-      expect(Object.keys(normalizeSettings('LEAGUE'))).toEqual(['league']);
+      expect(Object.keys(normalizeSettings('KNOCKOUT'))).toEqual([
+        'knockout',
+        'venues',
+      ]);
+      expect(Object.keys(normalizeSettings('LEAGUE'))).toEqual([
+        'league',
+        'venues',
+      ]);
       expect(Object.keys(normalizeSettings('LEAGUE_KNOCKOUT'))).toEqual([
         'league',
         'qualification',
         'knockout',
+        'venues',
       ]);
+    });
+
+    it('derives groupCount from teamsPerGroup and the team count', () => {
+      const s = normalizeSettings(
+        'LEAGUE_KNOCKOUT',
+        { league: { teamsPerGroup: 4 } },
+        8,
+      );
+      expect(s.league!.groupCount).toBe(2);
+      expect(validateSettings('LEAGUE_KNOCKOUT', s, 8)).toBeNull();
+      // An explicit groupCount wins.
+      const explicit = normalizeSettings(
+        'LEAGUE',
+        { league: { teamsPerGroup: 4, groupCount: 3 } },
+        8,
+      );
+      expect(explicit.league!.groupCount).toBe(3);
+      // 10 teams in groups of 4: 3 groups.
+      expect(
+        normalizeSettings('LEAGUE', { league: { teamsPerGroup: 4 } }, 10)
+          .league!.groupCount,
+      ).toBe(3);
+    });
+
+    it('fills the bracket with best third-placed teams when flagged', () => {
+      expect(fillBestOfRest(2, 2)).toBe(2);
+      expect(fillBestOfRest(3, 2)).toBe(2);
+      expect(fillBestOfRest(6, 2)).toBe(4);
+      expect(fillBestOfRest(1, 2)).toBe(0);
+      const s = normalizeSettings(
+        'LEAGUE_KNOCKOUT',
+        {
+          league: { teamsPerGroup: 4 },
+          qualification: { qualifyPerGroup: 2, bestThirdPlaced: true },
+        },
+        8,
+      );
+      expect(s.qualification).toMatchObject({
+        bestOfRest: 2,
+        bestThirdPlaced: true,
+      });
+      expect(validateSettings('LEAGUE_KNOCKOUT', s, 8)).toBeNull();
+      expect(formatPreview('LEAGUE_KNOCKOUT', s, 8).qualifiers).toBe(6);
+      // An explicit count wins; one top team per group plus 1 third.
+      const one = normalizeSettings(
+        'LEAGUE_KNOCKOUT',
+        {
+          league: { groupCount: 2 },
+          qualification: {
+            qualifyPerGroup: 1,
+            bestThirdPlaced: true,
+            bestOfRest: 1,
+          },
+        },
+        8,
+      );
+      expect(one.qualification!.bestOfRest).toBe(1);
+    });
+
+    it('keeps bestThirdPlaced in step with bestOfRest', () => {
+      const legacy = normalizeSettings('LEAGUE_KNOCKOUT', {
+        league: { groupCount: 3 },
+        qualification: { bestOfRest: 2 },
+      });
+      expect(legacy.qualification!.bestThirdPlaced).toBe(true);
+      const off = normalizeSettings('LEAGUE_KNOCKOUT', {
+        league: { groupCount: 3 },
+        qualification: { bestOfRest: 2, bestThirdPlaced: false },
+      });
+      expect(validateSettings('LEAGUE_KNOCKOUT', off, 12)).toMatch(
+        /bestThirdPlaced/,
+      );
+      const single = normalizeSettings('LEAGUE_KNOCKOUT', {
+        qualification: { bestThirdPlaced: true },
+      });
+      expect(validateSettings('LEAGUE_KNOCKOUT', single, 8)).toMatch(
+        /more than one group/,
+      );
+    });
+
+    it('defaults venues to 1 and accepts 1 to 20', () => {
+      expect(normalizeSettings('KNOCKOUT').venues).toBe(1);
+      const three = normalizeSettings('KNOCKOUT', { venues: 3 });
+      expect(validateSettings('KNOCKOUT', three, 8)).toBeNull();
+      const none = normalizeSettings('KNOCKOUT', { venues: 0 });
+      expect(validateSettings('KNOCKOUT', none, 8)).toMatch(/venues/);
     });
 
     it('rejects more groups than teams allow and fewer than 2 qualifiers', () => {
@@ -95,6 +192,14 @@ describe('tournament engine', () => {
       expect(validateSettings('LEAGUE_KNOCKOUT', one, 6)).toMatch(
         /fewer than 2 qualifiers/,
       );
+    });
+
+    it('defaults playDays to 1 and accepts only 1 to 3', () => {
+      expect(normalizeSettings('LEAGUE').league!.playDays).toBe(1);
+      const three = normalizeSettings('LEAGUE', { league: { playDays: 3 } });
+      expect(validateSettings('LEAGUE', three, 8)).toBeNull();
+      const four = normalizeSettings('LEAGUE', { league: { playDays: 4 } });
+      expect(validateSettings('LEAGUE', four, 8)).toMatch(/playDays/);
     });
 
     it('rejects best of rest with no team below the cut', () => {
@@ -248,6 +353,70 @@ describe('tournament engine', () => {
         expect(prev).not.toContain(ordered[i].home);
         expect(prev).not.toContain(ordered[i].away);
       }
+    });
+  });
+
+  describe('play days', () => {
+    it('splits matchdays over days in order, earlier days taking the extra', () => {
+      const days = [1, 2, 3, 4, 5, 6, 7].map((md) => playDayOf(md, 7, 3));
+      expect(days).toEqual([1, 1, 1, 2, 2, 3, 3]);
+    });
+
+    it('puts everything on day 1 when playDays is 1', () => {
+      expect([1, 4, 7].map((md) => playDayOf(md, 7, 1))).toEqual([1, 1, 1]);
+    });
+
+    it('never uses more days than matchdays', () => {
+      expect([1, 2].map((md) => playDayOf(md, 2, 3))).toEqual([1, 2]);
+    });
+
+    it('keeps each day together and never pulls a match into an earlier day', () => {
+      const fx = roundRobin(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']); // 7 matchdays
+      const out = scheduleByDay(fx, 3);
+      expect(out).toHaveLength(fx.length);
+      for (let i = 1; i < out.length; i++)
+        expect(out[i].playDay).toBeGreaterThanOrEqual(out[i - 1].playDay);
+      for (const f of out) expect(f.playDay).toBe(playDayOf(f.matchday, 7, 3));
+    });
+  });
+
+  describe('venues', () => {
+    const teams = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+
+    it('keeps the order on one venue', () => {
+      const fx = scheduleByDay(roundRobin(teams), 1);
+      const out = assignVenues(fx, 1);
+      expect(out.map((f) => [f.home, f.away])).toEqual(
+        fx.map((f) => [f.home, f.away]),
+      );
+      expect(out.every((f) => f.venue === 1)).toBe(true);
+      expect(out.map((f) => f.timeSlot)).toEqual(fx.map((_, i) => i + 1));
+    });
+
+    it('plays up to N matches at once, never a team twice in a slot', () => {
+      const fx = scheduleByDay(roundRobin(teams), 1); // 28 matches
+      const out = assignVenues(fx, 3);
+      expect(out).toHaveLength(fx.length);
+      const slots = new Map<number, typeof out>();
+      for (const f of out)
+        slots.set(f.timeSlot, [...(slots.get(f.timeSlot) ?? []), f]);
+      for (const ms of slots.values()) {
+        expect(ms.length).toBeLessThanOrEqual(3);
+        expect(ms.map((m) => m.venue)).toEqual(ms.map((_, i) => i + 1));
+        const ids = ms.flatMap((m) => [m.home, m.away]);
+        expect(new Set(ids).size).toBe(ids.length);
+      }
+      // 28 matches on 3 fields: 10 slots.
+      expect(slots.size).toBe(10);
+    });
+
+    it('never moves a match to another play day', () => {
+      const fx = scheduleByDay(roundRobin(teams), 3);
+      const out = assignVenues(fx, 2);
+      for (let i = 1; i < out.length; i++)
+        expect(out[i].playDay).toBeGreaterThanOrEqual(out[i - 1].playDay);
+      const day2 = out.filter((f) => f.playDay === 2);
+      expect(day2[0].timeSlot).toBe(1);
     });
   });
 
