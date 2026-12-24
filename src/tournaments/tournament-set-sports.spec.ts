@@ -20,6 +20,7 @@ describe('set sports (tennis, badminton, padel)', () => {
   it('sets to win a best-of match', () => {
     expect(setsToWin(1)).toBe(1);
     expect(setsToWin(3)).toBe(2);
+    expect(setsToWin(5)).toBe(3);
   });
 
   describe('normalizeSettings', () => {
@@ -45,6 +46,38 @@ describe('set sports (tennis, badminton, padel)', () => {
     it('drops bestOf for other sports', () => {
       const s = normalizeSettings('LEAGUE', { bestOf: 3 }, 8, 'football');
       expect(s.bestOf).toBeUndefined();
+    });
+  });
+
+  describe('knockout.bestOf', () => {
+    const mixed = (input: object, sport = 'badminton') =>
+      normalizeSettings('LEAGUE_KNOCKOUT', input, 8, sport);
+
+    it('is kept apart from the league best of', () => {
+      const s = mixed({ bestOf: 1, knockout: { bestOf: 5 } });
+      expect(s.bestOf).toBe(1);
+      expect(s.knockout!.bestOf).toBe(5);
+      expect(validateSettings('LEAGUE_KNOCKOUT', s, 8)).toBeNull();
+    });
+
+    it('defaults to bestOf', () => {
+      expect(mixed({ bestOf: 3 }).knockout!.bestOf).toBe(3);
+      expect(mixed({}).knockout!.bestOf).toBe(1);
+    });
+
+    it('is dropped for other sports and knockout-only', () => {
+      const input = { knockout: { bestOf: 5 as const } };
+      expect(mixed(input, 'football').knockout).not.toHaveProperty('bestOf');
+      expect(
+        normalizeSettings('KNOCKOUT', input, 8, 'tennis').knockout,
+      ).not.toHaveProperty('bestOf');
+    });
+
+    it('rejects anything but 1, 3 and 5', () => {
+      const s = mixed({ knockout: { bestOf: 4 } });
+      expect(validateSettings('LEAGUE_KNOCKOUT', s, 8)).toMatch(
+        /knockout\.bestOf/,
+      );
     });
   });
 
@@ -82,6 +115,8 @@ describe('set sports (tennis, badminton, padel)', () => {
       [2, 0, 3],
       [2, 1, 3],
       [1, 2, 3],
+      [3, 0, 5],
+      [2, 3, 5],
     ])('%i–%i is a valid best-of-%i result', (h, a, bestOf) => {
       expect(setScoreError(h, a, bestOf)).toBeNull();
     });
@@ -94,6 +129,8 @@ describe('set sports (tennis, badminton, padel)', () => {
       [2, 2, 3],
       [3, 0, 3],
       [1, 1, 3],
+      [2, 1, 5],
+      [4, 1, 5],
     ])('%i–%i is not a best-of-%i result', (h, a, bestOf) => {
       expect(setScoreError(h, a, bestOf)).not.toBeNull();
     });
@@ -143,7 +180,11 @@ describe('set sports (tennis, badminton, padel)', () => {
   });
 
   describe('saveResult', () => {
-    const setup = (sportType = 'badminton', saved: object = {}) => {
+    const setup = (
+      sportType = 'badminton',
+      saved: object = {},
+      settings: object = { bestOf: 3 },
+    ) => {
       const match: any = {
         _id: new Types.ObjectId(),
         tournamentId: new Types.ObjectId(),
@@ -163,10 +204,11 @@ describe('set sports (tennis, badminton, padel)', () => {
         sportType,
         format: 'LEAGUE',
         status: 'LEAGUE_IN_PROGRESS',
-        settings: { bestOf: 3 },
+        settings,
       });
       service.refreshGroup = jest.fn();
       service.afterLeagueResult = jest.fn();
+      service.saveKnockoutResult = jest.fn((_t, _m, fields) => fields);
       return (dto: object) => service.saveResult(String(match._id), 'u', dto);
     };
     const played = sets([21, 19], [18, 21], [21, 15]);
@@ -177,6 +219,39 @@ describe('set sports (tennis, badminton, padel)', () => {
         awayGoals: 1,
         sets: played,
         status: 'COMPLETED',
+      });
+    });
+
+    it('uses the best of the phase the match is in', async () => {
+      const settings = { bestOf: 1, knockout: { bestOf: 5 } };
+      const league = setup('badminton', {}, settings);
+      const knockout = setup('badminton', { stage: 'KNOCKOUT' }, settings);
+      const five = sets([21, 19], [18, 21], [21, 15], [10, 21], [21, 12]);
+
+      await expect(knockout({ sets: five })).resolves.toMatchObject({
+        homeGoals: 3,
+        awayGoals: 2,
+      });
+      await expect(knockout({ homeGoals: 1, awayGoals: 0 })).rejects.toThrow(
+        /Best of 5/,
+      );
+      await expect(knockout({ forfeit: 'HOME' })).resolves.toMatchObject({
+        homeGoals: 0,
+        awayGoals: 3,
+      });
+      await expect(league({ homeGoals: 3, awayGoals: 0 })).rejects.toThrow(
+        /Best of 1/,
+      );
+      await expect(
+        league({ homeGoals: 1, awayGoals: 0 }),
+      ).resolves.toMatchObject({ homeGoals: 1, awayGoals: 0 });
+    });
+
+    it('uses bestOf for a knockout saved without its own', async () => {
+      const save = setup('badminton', { stage: 'KNOCKOUT' });
+      await expect(save({ sets: played })).resolves.toMatchObject({
+        homeGoals: 2,
+        awayGoals: 1,
       });
     });
 
@@ -203,9 +278,9 @@ describe('set sports (tennis, badminton, padel)', () => {
       await expect(
         setup()({ sets: played, homeGoals: 2, awayGoals: 0 }),
       ).rejects.toThrow(/don't match/);
-      await expect(
-        setup()({ sets: played, forfeit: 'HOME' }),
-      ).rejects.toThrow(/forfeit/);
+      await expect(setup()({ sets: played, forfeit: 'HOME' })).rejects.toThrow(
+        /forfeit/,
+      );
       await expect(setup('football')({ sets: played })).rejects.toThrow(
         /only for tennis/,
       );

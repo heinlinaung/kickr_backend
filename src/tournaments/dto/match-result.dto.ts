@@ -10,7 +10,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { BEST_OF_OPTIONS, MATCH_SIDES } from '../tournament.constants';
+import { KNOCKOUT_BEST_OF_OPTIONS, MATCH_SIDES } from '../tournament.constants';
 
 export class PenaltiesDto {
   @ApiProperty({ example: 4 })
@@ -79,7 +79,7 @@ export class MatchResultDto {
   @IsOptional()
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(Math.max(...BEST_OF_OPTIONS))
+  @ArrayMaxSize(Math.max(...KNOCKOUT_BEST_OF_OPTIONS))
   @ValidateNested({ each: true })
   @Type(() => SetScoreDto)
   sets?: SetScoreDto[];

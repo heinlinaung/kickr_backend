@@ -197,6 +197,12 @@ export interface KnockoutSettings {
   thirdPlaceMatch: boolean;
   /** Knockout-only tournaments; mixed ones seed from qualification. */
   bracketSeeding: (typeof BRACKET_SEEDINGS)[number];
+  /**
+   * Set sports in LEAGUE_KNOCKOUT only: best of 1, 3 or 5 for knockout
+   * matches, while `TournamentSettings.bestOf` covers the league. Absent
+   * otherwise, and on tournaments saved before it existed: `bestOf` applies.
+   */
+  bestOf?: KnockoutBestOf;
 }
 
 export interface TournamentSettings {
@@ -211,7 +217,8 @@ export interface TournamentSettings {
   venues?: number;
   /**
    * Set sports only (see `SET_SPORTS`): every match is best of 1 or 3, and
-   * scores are sets won. Absent for other sports; absent on an older set-sport
+   * scores are sets won. `knockout.bestOf` overrides it for the knockout
+   * phase of a LEAGUE_KNOCKOUT tournament. Absent for other sports; absent on an older set-sport
    * tournament means `DEFAULT_BEST_OF`.
    */
   bestOf?: BestOf;
@@ -236,8 +243,8 @@ export function venueTypeForSport(sportType?: string | null): VenueType {
 
 /**
  * Sports played in sets or games (tennis, badminton, padel). They have no
- * home and away and no draws: a match is best of 1 or best of 3, and a
- * result is the sets (games) each side won. Playing each other twice in the
+ * home and away and no draws: a match is best of 1 or 3 (or 5 in the
+ * knockout phase after a league), and a result is the sets (games) each side won. Playing each other twice in the
  * league stays possible but is off by default; knockout ties are one match.
  */
 export const SET_SPORTS: readonly string[] = ['tennis', 'badminton', 'padel'];
@@ -255,7 +262,11 @@ export const BEST_OF_OPTIONS = [1, 3] as const;
 export type BestOf = (typeof BEST_OF_OPTIONS)[number];
 export const DEFAULT_BEST_OF: BestOf = 1;
 
-/** Sets (games) a side needs to win a best-of-`bestOf` match: 1, or 2 of 3. */
+/** `settings.knockout.bestOf` choices (set sports, LEAGUE_KNOCKOUT). */
+export const KNOCKOUT_BEST_OF_OPTIONS = [1, 3, 5] as const;
+export type KnockoutBestOf = (typeof KNOCKOUT_BEST_OF_OPTIONS)[number];
+
+/** Sets (games) a side needs to win a best-of-`bestOf` match: 1, 2 of 3, 3 of 5. */
 export function setsToWin(bestOf: number): number {
   return Math.floor(bestOf / 2) + 1;
 }

@@ -11,6 +11,7 @@ import {
   BEST_OF_OPTIONS,
   BestOf,
   DEFAULT_BEST_OF,
+  KNOCKOUT_BEST_OF_OPTIONS,
   DEFAULT_KNOCKOUT,
   DEFAULT_LEAGUE,
   DEFAULT_QUALIFICATION,
@@ -140,6 +141,8 @@ export function fillBestOfRest(
  *
  * With a set sport (`sportType` tennis, badminton, padel), `bestOf` is kept
  * (default `DEFAULT_BEST_OF`); for every other sport it is dropped.
+ * `knockout.bestOf` is kept for a set sport's LEAGUE_KNOCKOUT only, and
+ * defaults to `bestOf`.
  */
 export function normalizeSettings(
   format: TournamentFormat,
@@ -190,6 +193,13 @@ export function normalizeSettings(
   settings.venues = input.venues ?? MIN_VENUES;
   if (isSetSport(sportType)) {
     settings.bestOf = (input.bestOf ?? DEFAULT_BEST_OF) as BestOf;
+  }
+  if (settings.knockout) {
+    if (isSetSport(sportType) && format === 'LEAGUE_KNOCKOUT') {
+      settings.knockout.bestOf ??= settings.bestOf;
+    } else {
+      delete settings.knockout.bestOf;
+    }
   }
   return settings;
 }
@@ -244,6 +254,12 @@ export function validateSettings(
     if (s.knockout && s.knockout.legs !== 1) {
       return 'Knockout ties are a single match in tennis, badminton and padel (legs must be 1)';
     }
+  }
+  if (
+    s.knockout?.bestOf !== undefined &&
+    !(KNOCKOUT_BEST_OF_OPTIONS as readonly number[]).includes(s.knockout.bestOf)
+  ) {
+    return `knockout.bestOf must be one of: ${KNOCKOUT_BEST_OF_OPTIONS.join(', ')}`;
   }
   const q = s.qualification;
   if (format === 'LEAGUE_KNOCKOUT' && l && q) {

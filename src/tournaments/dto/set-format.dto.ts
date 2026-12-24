@@ -14,6 +14,7 @@ import { Type } from 'class-transformer';
 import {
   BEST_OF_OPTIONS,
   DEFAULT_BEST_OF,
+  KNOCKOUT_BEST_OF_OPTIONS,
   BRACKET_SEEDINGS,
   DRAW_RESOLUTIONS,
   GROUP_DRAWS,
@@ -174,6 +175,19 @@ export class KnockoutSettingsDto {
   @IsOptional()
   @IsEnum(BRACKET_SEEDINGS)
   bracketSeeding?: (typeof BRACKET_SEEDINGS)[number];
+
+  @ApiPropertyOptional({
+    enum: KNOCKOUT_BEST_OF_OPTIONS,
+    example: 3,
+    description:
+      'Tennis, badminton and padel in LEAGUE_KNOCKOUT only (ignored otherwise): best of 1, 3 or 5 ' +
+      'for knockout matches, while the top-level `bestOf` covers the league. ' +
+      'Defaults to the top-level `bestOf`.',
+  })
+  @IsOptional()
+  @Type(() => Number)
+  @IsIn([...KNOCKOUT_BEST_OF_OPTIONS])
+  bestOf?: (typeof KNOCKOUT_BEST_OF_OPTIONS)[number];
 }
 
 /** Format settings shared by create and PUT /tournaments/{id}/format. */
@@ -222,7 +236,7 @@ export class FormatSettingsDto {
       "1 or best of 3, and results are sets won (`homeGoals` / `awayGoals`: 1–0, 2–0, 2–1), with each set's score in `sets`. " +
       'These sports have no draws, no penalties and no two-legged knockout ties ' +
       '(`knockout.legs` must be 1). Home & away in the league (`league.roundRobin: DOUBLE`) ' +
-      'stays optional.',
+      'stays optional. In LEAGUE_KNOCKOUT, `knockout.bestOf` can set another value for the knockout phase.',
   })
   @IsOptional()
   @Type(() => Number)

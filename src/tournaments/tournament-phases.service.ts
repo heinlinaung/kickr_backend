@@ -364,7 +364,7 @@ export class TournamentPhasesService {
       for (const m of matches.filter((x) => x.status === 'SCHEDULED')) {
         const side: MatchSide =
           String(m.homeTeamId) === String(teamId) ? 'HOME' : 'AWAY';
-        Object.assign(m, this.forfeitFields(t, side), {
+        Object.assign(m, this.forfeitFields(t, m.stage, side), {
           status: 'COMPLETED',
           resultAt: new Date(),
         });
@@ -800,7 +800,7 @@ export class TournamentPhasesService {
         'A forfeit has no penalties',
       );
     }
-    const bestOf = bestOfOf(t);
+    const bestOf = bestOfOf(t, match.stage);
     let { homeGoals, awayGoals } = dto;
     if (dto.sets) {
       if (dto.forfeit)
@@ -844,7 +844,7 @@ export class TournamentPhasesService {
       if (invalid) throw tournamentError('INVALID_REQUEST', invalid);
     }
     const score = dto.forfeit
-      ? this.forfeitFields(t, dto.forfeit)
+      ? this.forfeitFields(t, match.stage, dto.forfeit)
       : {
           homeGoals: homeGoals!,
           awayGoals: awayGoals!,
@@ -1074,13 +1074,13 @@ export class TournamentPhasesService {
       m.leg === 1
         ? await this.matchModel.findOne({ firstLegMatchId: m._id })
         : null;
-    Object.assign(m, this.forfeitFields(t, forfeit), {
+    Object.assign(m, this.forfeitFields(t, m.stage, forfeit), {
       status: 'COMPLETED',
       resultAt: new Date(),
     });
     if (!leg2) return this.decideTie(t, m, otherSide(forfeit));
     await m.save();
-    Object.assign(leg2, this.forfeitFields(t, otherSide(forfeit)), {
+    Object.assign(leg2, this.forfeitFields(t, m.stage, otherSide(forfeit)), {
       status: 'COMPLETED',
       resultAt: new Date(),
     });
@@ -1088,8 +1088,12 @@ export class TournamentPhasesService {
   }
 
   /** 3–0 for football and the rest; in set sports, the sets a win takes. */
-  private forfeitFields(t: TournamentDocument, forfeit: MatchSide) {
-    const sets = bestOfOf(t);
+  private forfeitFields(
+    t: TournamentDocument,
+    stage: PhaseType,
+    forfeit: MatchSide,
+  ) {
+    const sets = bestOfOf(t, stage);
     const score = sets === null ? FORFEIT_SCORE : setsToWin(sets);
     return {
       homeGoals: forfeit === 'HOME' ? 0 : score,
@@ -2045,15 +2049,21 @@ export class TournamentPhasesService {
 }
 
 /**
- * Best of 1 or 3 for a set sport (tennis, badminton, padel), null for every
- * other sport. Set-sport tournaments saved before `bestOf` get the default.
+ * Best of how many sets a match of `stage` is in a set sport (tennis,
+ * badminton, padel), null for every other sport. The knockout phase may have
+ * its own; set-sport tournaments saved before `bestOf` get the default.
  */
-function bestOfOf(t: {
-  sportType?: string | null;
-  settings?: TournamentSettings | null;
-}): number | null {
+function bestOfOf(
+  t: { sportType?: string | null; settings?: TournamentSettings | null },
+  stage: PhaseType,
+): number | null {
   if (!isSetSport(t.sportType)) return null;
-  return t.settings?.bestOf ?? DEFAULT_BEST_OF;
+  const s = t.settings;
+  return (
+    (stage === 'KNOCKOUT' ? s?.knockout?.bestOf : undefined) ??
+    s?.bestOf ??
+    DEFAULT_BEST_OF
+  );
 }
 
 /** Why sets won `home`–`away` can't end a best-of-`bestOf` match, or null. */
